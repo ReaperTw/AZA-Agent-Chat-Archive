@@ -25,3 +25,6 @@ r = mergeTimelines(
 assert(r.hasGap && r.merged.length === 2, 'do not swallow later user');
 
 console.log('ok');
+
+const repeated = id => ({ type: 'ai', text: 'OK', sourceIds: [id] });
+assert(mergeTimelines([repeated('one')], [repeated('two')]).hasGap, 'distinct response IDs cannot collapse');

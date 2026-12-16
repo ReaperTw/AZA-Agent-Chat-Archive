@@ -26,13 +26,13 @@
     assert(dom.citations.some(item => item.label === 'Publisher’s title' && item.url === 'https://example.test/source'), 'Source link metadata was lost');
     assert(api.compareTranscripts([{ role: 'assistant', text: markdown }], [dom]).match, 'Reference typography caused a body conflict');
     const merged = api.buildIntegratedMarkdown([{ role: 'assistant', text: markdown }], [dom]);
-    assert(merged.counts.conflicts === 0 && merged.content.includes(markdown), 'Combined export lost the original source list');
+    assert(merged.counts.conflicts === 0 && merged.content.includes(dom.text) && merged.content.includes('https://example.test/source'), 'Combined export lost the original source list');
     assert(!merged.content.includes('來源衝突'), 'Combined export retained a false conflict');
     const literal = capture('<p>建立文件 is part of this answer.</p><p>Publisher’s answer</p><pre><code>x  y\n</code></pre>');
     assert(literal.text.includes('建立文件 is part of this answer.'), 'Literal action wording was deleted');
     const contraction = { role: 'assistant', text: "建立文件 is part of this answer.\n\nPublisher's answer\n\n```\nx  y\n```" };
     assert(api.compareTranscripts([contraction], [literal]).match, 'Rendered prose apostrophe caused a false conflict');
-    assert(api.buildIntegratedMarkdown([contraction], [literal]).content.includes("Publisher's answer"), 'Original API punctuation was rewritten in export');
+    assert(api.buildIntegratedMarkdown([contraction], [literal]).content.includes("Publisher’s answer"), 'Page punctuation was lost');
     assert(!api.compareTranscripts([{ ...contraction, text: contraction.text.replace('answer.', 'revision.') }], [literal]).match, 'Real wording difference was hidden');
     const codeApostrophe = capture('<p>It’s visible.</p><p>Use <code>don\'t</code>.</p><pre><code>author\'s value\n</code></pre>');
     const codeSource = { role: 'assistant', text: "It's visible.\n\nUse `don't`.\n\n```\nauthor's value\n```" };
@@ -51,7 +51,7 @@
     const prompt = { role: 'user', text: 'Opening\n\n 1. First item\n 2. Second item\n\n Continuation\n\nClosing' };
     const listPage = '<div class="contents"><p>Opening</p><ol><li>First item</li><li><p>Second item</p><p>Continuation</p></li></ol><p>Closing</p></div>';
     const stored = api.buildIntegratedMarkdown([prompt], [capture(listPage, 'user')]);
-    assert(stored.counts.conflicts === 0 && stored.content.includes(prompt.text), 'A rendered user list conflicted with its original Markdown');
+    assert(stored.counts.conflicts === 0 && stored.content.includes('1. First item') && stored.content.includes('2. Second item') && stored.content.includes('Continuation'), 'A rendered user list conflicted with its original Markdown');
     for (const altered of [
         listPage.replace('<ol>', '<ol start="2">'),
         listPage.replace('Second item', 'Second revised item'),

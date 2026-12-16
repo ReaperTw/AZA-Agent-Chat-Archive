@@ -10,18 +10,19 @@ for (const provider of ['claude', 'gemini', 'grok']) {
     const merged = buildIntegratedMarkdown([question, assistant('**Answer**')], [question, assistant('Answer')]);
     assert.equal(merged.comparison.match, true);
     assert.equal(merged.entries.length, 2);
-    assert(merged.content.includes('**Answer**'));
+    assert(merged.content.includes('\nAnswer\n'));
     assert.equal(merged.content.split('Answer').length - 1, 1, 'render-equivalent answer is exported once');
 
     const conflict = buildIntegratedMarkdown([question, assistant('API answer')], [question, assistant('DOM answer')]);
     assert.equal(conflict.counts.conflicts, 1);
-    assert(conflict.content.includes('API 版本（assistant）\n\nAPI answer'));
-    assert(conflict.content.includes('DOM 版本（assistant）\n\nDOM answer'));
-    assert(conflict.content.includes('來源衝突'));
+    const [body, appendix] = conflict.content.split('\n## 待確認 API');
+    assert(body.includes('DOM answer') && !body.includes('API answer'));
+    assert(appendix.includes('API answer'));
     const roleConflict = buildIntegratedMarkdown([user('same')], [assistant('same')]);
-    assert.equal(roleConflict.entries[0].kind, 'role');
-    assert(roleConflict.content.includes('API 版本（user）'));
-    assert(roleConflict.content.includes('DOM 版本（assistant）'));
+    assert.equal(roleConflict.counts.apiOnly, 1);
+    assert.equal(roleConflict.counts.domOnly, 1);
+    assert(roleConflict.content.includes('# Model 1'));
+    assert(!roleConflict.content.includes('# User 1'));
 
     const code = buildIntegratedMarkdown([assistant('```js\nx  y\n```')], [assistant('```js\nx y\n```')]);
     assert.equal(code.comparison.match, false);
@@ -32,7 +33,7 @@ for (const provider of ['claude', 'gemini', 'grok']) {
     assert.equal(oneSide.compared, false);
     assert(oneSide.content.includes('retained'));
     assert(!oneSide.content.includes('來源取得失敗'));
-    assert(!oneSide.content.includes('> **不完整**'));
+    assert(oneSide.content.includes('> **不完整**'));
     assert(!oneSide.content.includes('**正文差異**'));
     assert(!oneSide.content.includes('API + DOM'));
     const domOnly = buildIntegratedMarkdown([], [user('page only')], { apiAvailable: false });
@@ -73,7 +74,7 @@ for (const provider of ['claude', 'gemini', 'grok']) {
             [user('First line \nSecond line \n\n\nNext paragraph ')]);
         assert.equal(whitespace.counts.conflicts, 0, 'user line tails and blank paragraph lines are presentation');
         assert.equal(whitespace.entries.length, 1);
-        assert(whitespace.content.includes('First line\nSecond line\n\nNext paragraph'));
+        assert(whitespace.content.includes(whitespace.entries[0].dom.text.trimEnd()));
         assert.equal(buildIntegratedMarkdown([user('x  y')], [user('x y')]).counts.conflicts, 1, 'interior user spaces stay literal');
         assert.equal(buildIntegratedMarkdown([user('```txt\nx  y\n```')], [user('```txt\nx y\n```')]).counts.conflicts, 1);
         assert.equal(buildIntegratedMarkdown([user('First\nSecond')], [user('First \n Second ')]).counts.conflicts, 0, 'prose line-edge layout spaces are equivalent');
@@ -106,7 +107,7 @@ for (const provider of ['claude', 'gemini', 'grok']) {
         { ...assistant('Final answer'), channel: 'final' }
     ], [assistant('Final answer')]);
     assert(progress.content.includes('Checking sources'));
-    assert(progress.content.indexOf('Checking sources') < progress.content.indexOf('Final answer'));
+    assert(progress.content.indexOf('Checking sources') > progress.content.indexOf('Final answer'));
 
     // Preserve each source's original order and every occurrence, including repeated turns,
     // unequal role runs, gaps larger than the comparator lookahead, and text conflicts.
@@ -118,7 +119,7 @@ for (const provider of ['claude', 'gemini', 'grok']) {
         if (scenario === 1) dom.splice(1, 0, ...Array.from({ length: 55 }, (_, i) => user(`page-extra-${i}`)));
         const integrated = buildIntegratedMarkdown(api, dom);
         for (const [name, messages] of [['api', api], ['dom', dom]]) {
-            const retained = integrated.entries.filter(entry => entry[name]);
+            const retained = integrated.rows.filter(entry => entry[name]);
             assert.deepEqual(retained.map(entry => entry[`${name}Index`]), messages.map((_, i) => i + 1));
             retained.forEach((entry, i) => {
                 assert.equal(entry[name], messages[i]);

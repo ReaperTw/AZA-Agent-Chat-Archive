@@ -91,7 +91,15 @@
         assert(report.includes('API：取得成功，2 則') && report.includes('DOM：取得成功，2 則'), `${site}: source acquisition report`);
         assert(report.includes('引用：API') && report.includes('附件：API'), `${site}: metadata counts missing`);
         assert(report.includes(provider === 'chatgpt' ? '已排除 2 則思考前置進度' : warnings[0]), `${site}: informational note missing`);
-        rows.push(`PASS ${site}: menu, version, API/DOM Blob equality, daily/API/DOM/REPORT filenames`);
+        const key = provider === 'gemini' ? 'turns' : 'messages';
+        const longer = [messages[0], { ...messages[1], text: 'Synthetic answer missing tail' }];
+        fixture.showCombinedResults('Synthetic', { ...api, [key]: longer }, dom, {});
+        assert(doc.querySelector('.gyc-status.gyc-review[role="alert"]'), site + ': missing review state');
+        doc.querySelector('[data-gyc-integrated] .gyc-primary').click();
+        const [body, appendix] = (await downloads.at(-1).blob.text()).split('\n## 待確認 API');
+        assert(body.includes('Synthetic answer') && !body.includes('missing tail'), site + ': API leaked into page');
+        assert(appendix?.includes('Synthetic answer missing tail'), site + ': missing API supplement');
+        rows.push(`PASS ${site}: menu, version, API/DOM Blob equality, filenames, conflict appendix`);
         doc.querySelector('button[aria-label="關閉整合匯出結果"]').click();
     }
     document.getElementById('result').textContent = rows.join('\n');

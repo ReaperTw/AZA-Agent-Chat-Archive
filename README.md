@@ -23,7 +23,7 @@
 2. 選擇匯出方式：
    - **API**：讀取網站結構化資料；ChatGPT 僅支援個人對話，Grok 支援 grok.com 的一般對話與專案內已保存對話（`/project/…?chat=對話ID`）。
    - **DOM**（介面上的「正常匯出」）：捲動掃描頁面，不呼叫 API；群聊與 X 版 Grok 使用此方式。
-   - **COM**（介面上的「綜合匯出」）：依平台契約整合或核對兩種來源；ChatGPT 以 DOM 為正式正文，API 只做訊息結構核對，其他三站沿用 API／DOM 正文比較與衝突保留。
+   - **COM**（介面上的「綜合匯出」）：1.5.0 起四站都以頁面為正式正文。API 用於核對，未配對或有疑義的 API 內容留在文末待確認附錄。
    - **到頂端**：載入並回到對話頂端，不下載檔案。
 3. 檢視來源數量與警告。平常只需下載 COM 的 Markdown；核對報告、API／DOM 副本需要時再另存。
 
@@ -40,7 +40,7 @@ API／DOM／COM 共用閱讀格式：檔頭只列對話時間範圍與網址；�
 - 匯出器在本機瀏覽器產生檔案，不會自行把對話上傳到其他服務；匯出內容仍受你選擇的下載位置及其同步設定影響。
 - 附件本體不嵌入 Markdown；圖片通常只保留可取得的提示／佔位文字，不是圖片備份。
 - 網站內部 API、頁面結構可能改版。未知內容、歷史不完整、分支不明或來源失敗會以警告呈現；訊息 ID／角色／順序對上，不等於正文逐字相同或未知元件完整。
-- ChatGPT 綜合匯出只核對 API 訊息結構，不做 API 與 DOM 正文逐字比對。未配對 API 內容另列待確認，不混入正式正文。
+- ChatGPT 核對 ID、角色、順序，另提示單則純文字疑似尾端截斷，未驗證逐字一致性。Claude、Gemini、Grok 優先用唯一 ID 配對，缺 ID 時依角色、順序和可見文字推定，再比較各站渲染後正文。
 
 ### 舊對話檔轉換
 
@@ -86,7 +86,7 @@ Skill 只匯出可見對話，不保存隱藏推理、工具活動或引用檔�
 
 四站共用的輸出格式見[輸出規範](docs/OUTPUT_SPEC.md)。解析契約、三來源核對方式及已知驗證範圍，請見[匯出驗收規格](docs/EXPORT_VALIDATION.md)；修改本專案前先讀 [AGENTS.md](AGENTS.md)。
 
-共用渲染與整合對話框的來源是 `userscripts/shared/export-renderer.js`。修改來源後執行 `node scripts/build-userscripts.js`，將標記區段內嵌回四個單檔 userscript；不要手改產物的共用區段。`node scripts/build-userscripts.js --check` 檢查產物是否同步。
+共用配對、渲染與整合對話框的來源是 `userscripts/shared/export-renderer.js`。修改來源後執行 `node scripts/build-userscripts.js`，將標記區段內嵌回四個單檔 userscript；不要手改產物的共用區段。`node scripts/build-userscripts.js --check` 檢查產物是否同步。
 
 回歸：逐一執行 `tests/check-*.js`（`check-export-parity.js` 需私人證據，略過）。`check-render-snapshots.js` 以規範 fixture 逐字比較四站 × API／DOM／COM，並檢查不完整標記與補充資料去重；ticket 01 的重構前快照保留在該次 commit。`check-shared-renderer.js` 檢查共用區段同步及手改產物的偵測。DOM fixture 與即時登入三來源驗收另依驗收規格執行。
 

@@ -19,7 +19,7 @@ const preparedReferences = api.prepareComparisonMessage(referenced, 'api');
 assert.strictEqual(preparedReferences.body, 'Answer');
 assert.deepStrictEqual(preparedReferences.citations, [{ label: "Publisher's title", url: 'https://example.test/source' }]);
 assert.strictEqual(api.compareTranscripts([referenced], [assistant('Answer')]).match, true);
-assert(api.buildIntegratedMarkdown([referenced], [assistant('Answer')]).content.includes(referenced.text));
+assert(api.buildIntegratedMarkdown([referenced], [assistant('Answer')]).content.includes('https://example.test/source'));
 assert.strictEqual(api.compareTranscripts([assistant("Publisher's answer")], [assistant('Publisher’s answer')]).match, true);
 assert.strictEqual(api.compareTranscripts([assistant("It's **the publisher's** [answer](https://example.test)")],
     [assistant('It’s the publisher’s answer')]).match, true);

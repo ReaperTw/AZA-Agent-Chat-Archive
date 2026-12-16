@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - ChatGPT
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.4.24
+// @version      1.5.0
 // @description  AZA-Agent-Chat-Archive - ChatGPT 端對話匯出器；最後更新於 20261122
 // @updateURL    https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-chatgpt.user.js
 // @downloadURL  https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-chatgpt.user.js
@@ -243,7 +243,7 @@
             .filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()))];
     }
 
-    function integrateTranscripts(apiMessages, domMessages, {
+    function integrateById(apiMessages, domMessages, {
         apiAvailable = true, domAvailable = true, apiComplete = true, domComplete = true
     } = {}) {
         const issues = [];
@@ -322,6 +322,7 @@
 
     function formatVerificationIssue(issue) {
         const reasons = {
+            'short-body': '頁面正文可能截斷，請核對附錄',
             'api-id-missing': 'API 訊息缺少可核對的 ID',
             'dom-id-missing': '頁面訊息缺少可核對的 ID',
             'dom-unmatched': '頁面 ID 不在 API 目前分支；可能是分支或擷取範圍不同',
@@ -341,7 +342,7 @@
     // BEGIN GENERATED EXPORT RENDERER
     const EXPORT_RENDERER_PROVIDER = 'chatgpt';
 // Shared Markdown rendering; embedded at build time, never loaded at runtime.
-// Provider parsing, visibility and integration remain in each userscript.
+// Provider parsing, and visibility remain in each userscript.
     function formatTimeRange(messages, fallback = '') {
         const times = messages.map(message => message?.time || message?.createdAt || message?.date)
             .filter(Boolean).map(value => value instanceof Date ? value.toLocaleString('zh-TW') : String(value));
@@ -456,14 +457,11 @@
     function renderEntries(entries, options = {}) {
         let content = buildComHeader(options);
         let users = 0, models = 0;
-        for (const { message, sources = [message], marker = '', conflict = null } of entries) {
+        for (const { message, sources = [message] } of entries) {
             if (!['user', 'assistant'].includes(message.role)) throw new Error(`Unknown export role: ${message.role}`);
             const role = message.role === 'user' ? `User ${++users}` : `Model ${++models}`;
             content += `# ${role}\n\n`;
-            if (marker) content += `> ${marker}\n\n`;
-            const text = conflict
-                ? `### API 版本（${conflict.api.role}）\n\n${exportBody(conflict.api)}\n\n### DOM 版本（${conflict.dom.role}）\n\n${exportBody(conflict.dom)}`
-                : exportBody(message);
+            const text = exportBody(message);
             content += text;
             const merged = { note: [...new Set(sources.map(source => source?.note).filter(Boolean))].join('\n') };
             for (const field of ['citations', 'attachments', 'process']) merged[field] = sources.flatMap(source => source?.[field] || []);
@@ -480,6 +478,115 @@
         });
     }
 
+    // Match unique source IDs first. For unlabelled rows, preserve order and
+    // prefer intact question/answer pairs over a repeated answer in another turn.
+    function alignMessages(apiMessages, domMessages) {
+        const prepare = (messages, source) => {
+            const counts = new Map();
+            const rows = messages.map(message => {
+                const id = message.sourceIds?.[0];
+                if (id) counts.set(id, (counts.get(id) || 0) + 1);
+                const prepared = prepareComparisonMessage(message, source);
+                const list = EXPORT_RENDERER_PROVIDER === 'claude' && source === 'api' && message.role === 'user'
+                    ? orderedUserMarkdown(prepared.body) : message.orderedUserList;
+                return { id, role: message.role, body: prepared.body, list, prepared };
+            });
+            return { counts, rows };
+        };
+        const a = prepare(apiMessages, 'api'), d = prepare(domMessages, 'dom');
+        const n = a.rows.length, m = d.rows.length;
+        const sameBody = (x, y) => y.list != null ? x.list === y.list : x.body === y.body;
+        const idWeight = 10 * (n + m + 1);
+        function score(x, y) {
+            if (x.role !== y.role) return 0;
+            if (x.id && y.id) return x.id === y.id && a.counts.get(x.id) === 1 && d.counts.get(y.id) === 1 ? idWeight : 0;
+            if ((x.id && (d.counts.has(x.id) || a.counts.get(x.id) > 1)) ||
+                (y.id && (a.counts.has(y.id) || d.counts.get(y.id) > 1))) return 0;
+            if (sameBody(x, y)) return x.role === 'user' ? 8 : 5;
+            return 3;
+        }
+
+        // Two rolling score rows, one byte per traceback step. For very large
+        // transcripts retain only ordered, unique ID matches instead of guessing.
+        const pairs = new Map();
+        const direct = n === m && a.rows.every((x, i) => {
+            const weight = score(x, d.rows[i]);
+            return weight === idWeight || weight > 3;
+        });
+        if (direct) {
+            for (let i = 0; i < n; i++) pairs.set(i, i);
+        } else if (n * m > 16000000) {
+            const positions = new Map(d.rows.map((row, i) => [row.id, i]));
+            let last = -1;
+            a.rows.forEach((x, i) => {
+                const j = positions.get(x.id);
+                if (j > last && score(x, d.rows[j]) === idWeight) {
+                    pairs.set(i, j);
+                    last = j;
+                }
+            });
+        } else {
+            const trace = new Uint8Array(n * m);
+            let prev = new Float64Array(m + 1), curr = new Float64Array(m + 1);
+            for (let i = 0; i < n; i++) {
+                for (let j = 0; j < m; j++) {
+                    const weight = score(a.rows[i], d.rows[j]);
+                    const pair = weight && prev[j] + weight;
+                    const best = Math.max(pair, prev[j + 1], curr[j]);
+                    curr[j + 1] = best;
+                    trace[i * m + j] = weight && best === pair ? 1 : best === prev[j + 1] ? 2 : 3;
+                }
+                [prev, curr] = [curr, prev];
+            }
+            let i = n, j = m;
+            while (i && j) {
+                const step = trace[(i - 1) * m + j - 1];
+                if (step === 1) pairs.set(--i, --j);
+                else if (step === 2) i--;
+                else j--;
+            }
+        }
+        const rows = [];
+        let j = 0;
+        const pageOnly = () => {
+            rows.push({ kind: 'dom-only', dom: domMessages[j], domIndex: j + 1, apiIndex: null, api: null });
+            j++;
+        };
+        for (let i = 0; i < n; i++) {
+            const api = apiMessages[i], apiIndex = i + 1;
+            if (!pairs.has(i)) {
+                rows.push({ kind: 'api-only', api, apiIndex, dom: null, domIndex: null });
+                continue;
+            }
+            while (j < pairs.get(i)) pageOnly();
+            const x = a.rows[i], y = d.rows[j];
+            const kind = sameBody(x, y) ? 'match' : 'text';
+            rows.push({ kind, api, apiIndex, dom: domMessages[j], domIndex: j + 1,
+                byId: Boolean(x.id && y.id), metadata: x.prepared });
+            j++;
+        }
+        while (j < m) pageOnly();
+        return rows;
+    }
+
+    function compareTranscripts(apiMessages, domMessages) {
+        const differences = alignMessages(apiMessages, domMessages).filter(row => row.kind !== 'match');
+        return { match: !differences.length, differences };
+    }
+
+    function integrateTranscripts(apiMessages, domMessages, options = {}) {
+        if (EXPORT_RENDERER_PROVIDER === 'chatgpt') return integrateById(apiMessages, domMessages, options);
+        const rows = alignMessages(apiMessages, domMessages);
+        const differences = rows.filter(row => row.kind !== 'match');
+        const entries = rows.filter(row => row.dom);
+        const pending = differences.filter(row => row.api);
+        const count = kind => rows.filter(row => row.kind === kind).length;
+        return { rows, entries, pending, compared: options.apiAvailable !== false && options.domAvailable !== false,
+            comparison: { match: !differences.length, differences },
+            alignment: entries.some(row => row.api && !row.byId) ? 'sequence' : 'id',
+            counts: { matched: count('match'), conflicts: count('text'), apiOnly: count('api-only'), domOnly: count('dom-only') } };
+    }
+
     function buildIntegratedMarkdown(apiMessages, domMessages, options = {}) {
         const { apiAvailable = true, domAvailable = true } = options;
         const result = integrateTranscripts(apiMessages, domMessages, options);
@@ -487,38 +594,51 @@
         if (options.branchConfirmed === false) incompleteReasons.push('目前分支未確認');
         if (apiAvailable && options.apiComplete === false) incompleteReasons.push('API 歷史未取完整');
         if (domAvailable && options.domComplete === false) incompleteReasons.push('DOM 歷史未取完整');
-        const header = { ...options, incompleteReasons,
-            time: formatTimeRange([apiMessages, domMessages].find(list => list.some(message => message?.time || message?.createdAt || message?.date)) || [], options.time) };
-        if (EXPORT_RENDERER_PROVIDER === 'chatgpt') {
-            if (!result.entries.length && result.pending.length) incompleteReasons.push('沒有頁面正文；API 內容列於文末待確認');
-            let content = renderEntries(result.entries.map(entry => ({
-                message: entry.dom, sources: [...(entry.apiMessages || []), entry.dom]
-            })), header);
-            if (result.pending.length) {
-                content += '\n## 待確認 API 內容（不屬於正式正文）\n\n';
-                for (const item of result.pending) {
-                    const text = String(item.api.text ?? '');
-                    let fenceLength = 3;
-                    for (const match of text.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
-                    const fence = '`'.repeat(fenceLength);
-                    content += `### 待確認 API #${item.apiIndex}（${item.api.role}）\n\n${fence}text\n${text}\n${fence}\n\n`;
-                    const supplement = formatComMetadata(item.api, text);
-                    if (supplement.length) content += supplement.join('\n') + '\n\n';
+        if (!result.entries.length && result.pending.length) incompleteReasons.push('沒有頁面正文；API 內容列於文末待確認');
+
+        // ChatGPT API text may contain non-page components. Check only direct
+        // prefix loss on a single plain message, never certify body equality.
+        if (result.verification) {
+            result.alignment = 'id';
+            for (const entry of result.entries) {
+                if (entry.apiMessages?.length !== 1) continue;
+                const full = String(entry.api.text ?? '').trim();
+                const page = String(entry.dom.text ?? '').trim();
+                if (full.length > page.length && full.startsWith(page) && !/[<>`]/.test(full)) {
+                    result.verification.issues.push({ kind: 'short-body', apiIndex: entry.apiIndex, domIndex: entry.domIndex });
+                    result.pending.push(entry);
                 }
             }
-            return { ...result, content: content.trimEnd() + '\n' };
+            result.counts.pending = result.pending.length;
+            result.pending.sort((a, b) => a.apiIndex - b.apiIndex);
         }
-        const compared = apiAvailable && domAvailable;
-        const visible = message => EXPORT_RENDERER_PROVIDER === 'gemini' && message?.visibleText != null
-            ? { ...message, text: message.visibleText } : message;
-        const entries = result.entries.map(entry => {
-            const conflict = ['text', 'role'].includes(entry.kind) ? { api: visible(entry.api), dom: visible(entry.dom) } : null;
-            return { message: visible(entry.api || entry.dom), sources: [entry.api, entry.dom].filter(Boolean), conflict,
-                marker: conflict ? '**來源衝突，兩版並列**' :
-                    compared && ['api-only', 'dom-only', 'progress'].includes(entry.kind)
-                        ? `${entry.kind === 'progress' ? '前進度；' : ''}僅 ${entry.api ? 'API' : 'DOM'} 有此訊息` : '' };
-        });
-        return { ...result, compared, content: renderEntries(entries, header) };
+        result.incompleteReasons = [...new Set(incompleteReasons)];
+        const review = result.verification ? result.verification.issues.length : !result.comparison.match;
+        const layout = result.compared && result.entries.some(e => e.kind === 'match' && e.api.text !== e.dom.text);
+        result.status = !apiAvailable || !domAvailable || incompleteReasons.length || !result.entries.length ? 'incomplete'
+            : review ? 'review' : layout ? 'layout' : 'ok';
+        const header = { ...options, incompleteReasons,
+            time: formatTimeRange([apiMessages, domMessages].find(list => list.some(message => message?.time || message?.createdAt || message?.date)) || [], options.time) };
+        let content = renderEntries(result.entries.map(entry => {
+            const sources = entry.apiMessages || (entry.kind === 'match' ? [{ ...entry.api,
+                citations: entry.metadata.citations ?? entry.api.citations,
+                attachments: entry.metadata.attachments ?? entry.api.attachments }] : []);
+            return { message: entry.dom, sources: [...sources, entry.dom] };
+        }), header);
+        if (result.pending.length) {
+            content += '\n## 待確認 API 內容（不屬於正式正文）\n\n';
+            for (const item of result.pending) {
+                const text = String(item.api.visibleText ?? item.api.text ?? '');
+                let fenceLength = 3;
+                for (const match of text.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
+                const fence = '`'.repeat(fenceLength);
+                const target = item.domIndex ? ` · 頁面 #${item.domIndex}` : '';
+                content += `### 待確認 API #${item.apiIndex}（${item.api.role}）${target}\n\n${fence}text\n${text}\n${fence}\n\n`;
+                const supplement = formatComMetadata(item.api, text);
+                if (supplement.length) content += supplement.join('\n') + '\n\n';
+            }
+        }
+        return { ...result, content: content.trimEnd() + '\n' };
     }
 
     function showIntegratedDialog({ id, site, title, apiCount, domCount, integration, errors = {}, notes = [], report = '', onDownload, onApi, onDom, onReport }) {
@@ -543,7 +663,9 @@
 [data-gyc-integrated] .gyc-stat{padding:14px 16px;border:1px solid light-dark(#e3e8ef,#303c4b);border-radius:12px;color:light-dark(#6b7785,#9eacbe)}
 [data-gyc-integrated] .gyc-stat strong{display:block;color:light-dark(#20262d,#f0f4f8);font-size:26px;font-weight:600;line-height:1.4}
 [data-gyc-integrated] .gyc-status{padding:14px 16px;border-radius:12px;background:light-dark(#eef8f1,#16372b);color:light-dark(#21663a,#a4e5bb);margin:0 0 18px}
-[data-gyc-integrated] .gyc-warning{background:light-dark(#fff5e5,#423019);color:light-dark(#85500c,#f5cc8f)}
+[data-gyc-integrated] .gyc-incomplete{background:light-dark(#fee2e2,#481d24);color:light-dark(#991b1b,#fecaca)}
+[data-gyc-integrated] .gyc-layout{background:light-dark(#e0efff,#152c4b);color:light-dark(#174486,#add3ff)}
+[data-gyc-integrated] .gyc-review{background:light-dark(#fff5e5,#423019);color:light-dark(#85500c,#f5cc8f)}
 [data-gyc-integrated] .gyc-status strong{display:block;margin-bottom:3px}
 [data-gyc-integrated] .gyc-actions{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 0}
 [data-gyc-integrated] .gyc-primary{background:light-dark(#245bc4,#89b4ff);border-color:transparent;color:light-dark(#fff,#12233f)}
@@ -575,34 +697,32 @@
         top.append(heading, closeButton);
         panel.append(top, el('p', 'gyc-title', title));
         const stats = el('div', 'gyc-stats');
-        for (const [label, value] of [['API 訊息', apiCount ?? '—'], ['頁面訊息', domCount ?? '—'], [EXPORT_RENDERER_PROVIDER === 'chatgpt' ? '正式正文' : '整合訊息', integration.entries.length]]) {
+        for (const [label, value] of [['API 訊息', apiCount ?? '—'], ['頁面訊息', domCount ?? '—'], ['正式正文', integration.entries.length]]) {
             const stat = el('div', 'gyc-stat', label);
             stat.append(el('strong', '', String(value)));
             stats.append(stat);
         }
         panel.append(stats);
         const unavailable = apiCount === null || domCount === null;
-        const differences = EXPORT_RENDERER_PROVIDER === 'chatgpt' ? [] : integration.compared ? integration.comparison.differences : [];
-        if (EXPORT_RENDERER_PROVIDER === 'chatgpt') {
-            const verified = integration.verification.complete;
-            const status = el('div', `gyc-status${!verified || unavailable ? ' gyc-warning' : ''}`);
-            if (!verified || unavailable) status.setAttribute('role', 'alert');
-            const statusTitle = unavailable ? '有來源取得失敗' : verified ? '訊息 ID、角色與順序已核對' : '訊息結構尚待確認';
-            status.append(el('strong', '', statusTitle));
-            status.append(el('span', '', '正式正文採用頁面內容；未進行 API／DOM 正文逐字比對。'));
-            panel.append(status);
-            if (!integration.entries.length) heading.lastChild.textContent = integration.pending.length ? '僅取得待確認 API 資料' : '未取得可匯出訊息';
-            if (integration.pending.length) panel.append(el('p', 'gyc-subtle', `${integration.pending.length} 則 API 訊息另存待確認附錄，不混入正式正文。`));
-        } else {
-            const status = el('div', `gyc-status${differences.length || unavailable ? ' gyc-warning' : ''}`);
-            if (differences.length || unavailable) status.setAttribute('role', 'alert');
-            const statusTitle = unavailable ? '有來源取得失敗' : differences.length ? `發現 ${differences.length} 筆正文差異` : '兩個來源的正文相符';
-            status.append(el('strong', '', statusTitle));
-            status.append(el('span', '', unavailable ? '請查看下方各來源的實際錯誤。' : differences.length ? '單邊訊息已補入；衝突保留 API 與頁面兩版，不自動覆蓋。' : '相同訊息只保留一份正文；各來源原文可另存。'));
-            panel.append(status);
-            if (!integration.entries.length) heading.lastChild.textContent = '未取得可匯出訊息';
-            if (integration.counts.progress) panel.append(el('p', 'gyc-subtle', `另保留 ${integration.counts.progress} 則 API 前進度訊息。`));
+        const differences = integration.compared ? integration.comparison.differences : [];
+        const level = integration.status || (unavailable ? 'incomplete' : differences.length ? 'review' : 'ok');
+        const status = el('div', 'gyc-status gyc-' + level);
+        if (['incomplete', 'review'].includes(level)) status.setAttribute('role', 'alert');
+        const titles = { incomplete: '核對不完整', review: '有內容待確認', layout: '正文相符，僅呈現方式不同',
+            ok: integration.verification ? '訊息 ID、角色與順序已核對' : '兩個來源的正文相符' };
+        status.append(el('strong', '', unavailable ? '有來源取得失敗' : titles[level]));
+        const summary = ['正式正文採用頁面內容。'];
+        if (integration.verification) summary.push('僅檢查明顯截斷，未進行 API／DOM 正文逐字比對。');
+        else if (integration.compared) {
+            const counts = integration.counts;
+            if (differences.length) summary.push(`正文差異 ${counts.conflicts} 筆，僅 API ${counts.apiOnly} 筆，僅頁面 ${counts.domOnly} 筆。`);
+            if (integration.alignment === 'sequence') summary.push('部分訊息依角色與順序推定配對。');
         }
+        if (integration.incompleteReasons?.length) summary.push(integration.incompleteReasons.join('、') + '。');
+        if (integration.pending.length) summary.push(`${integration.pending.length} 則 API 內容另存待確認附錄。`);
+        status.append(el('span', '', summary.join('')));
+        panel.append(status);
+        if (!integration.entries.length) heading.lastChild.textContent = integration.pending.length ? '僅取得待確認 API 資料' : '未取得可匯出訊息';
         if (Object.keys(errors).length) panel.append(el('pre', '', Object.entries(errors).map(([key, value]) => `${key.toUpperCase()}：${value}`).join('\n')));
         const disclosure = (label, text, open = false) => {
             const details = el('details');
@@ -670,7 +790,7 @@
             button.onclick = action;
             target.append(button);
         };
-        if (integration.entries.length || (EXPORT_RENDERER_PROVIDER === 'chatgpt' && integration.pending.length)) add('下載整合 Markdown', onDownload, true);
+        if (integration.entries.length || integration.pending.length) add('下載整合 Markdown', onDownload, true);
         add(EXPORT_RENDERER_PROVIDER === 'chatgpt' ? '下載核對報告' : '下載比對報告', onReport);
         if (EXPORT_RENDERER_PROVIDER !== 'gemini') panel.append(actions);
         if (onApi || onDom) {
@@ -706,13 +826,16 @@
         };
         const lines = [site && `來源網站：${site}`, state('API', apiMessages), state('DOM', domMessages),
             `正式正文：${integration.entries.length} 則`].filter(Boolean);
+        if (integration.status) lines.push('核對結果：' + ({ ok: '核對通過', layout: '呈現差異', review: '待確認', incomplete: '不完整' })[integration.status]);
+        lines.push(...(integration.incompleteReasons || []));
         if (integration.verification) {
             lines.push(`訊息結構：${integration.verification.complete ? 'ID、角色、順序已核對' : '尚待確認'}`,
                 'API／DOM 正文逐字一致性：未驗證（採 DOM 正文）',
                 `待確認 API：${integration.pending.length} 則`);
         } else {
+            if (integration.compared) lines.push(integration.alignment === 'sequence' ? '配對：部分依角色與順序推定' : '配對：僅使用唯一 ID 或未配對', '待確認 API：' + integration.pending.length + ' 則');
             lines.push(integration.compared
-                ? `正文核對：${integration.comparison.match ? '相符' : `差異 ${integration.comparison.differences.length} 筆`}`
+                ? `正文核對：${integration.comparison.match ? '相符' : '有差異或未配對訊息'}`
                 : '正文核對：未完成（單一來源）');
         }
         for (const [field, label] of [['citations', '引用'], ['attachments', '附件'], ['process', '處理狀態']]) {
@@ -2002,7 +2125,7 @@
                 <path fill="currentColor"
                     d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654 2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/>
             </svg>`;
-        fab.title = "AZA-Agent-Chat-Archive - ChatGPT 1.4.24";
+        fab.title = "AZA-Agent-Chat-Archive - ChatGPT 1.5.0";
         fab.setAttribute('aria-label', fab.title);
         Object.assign(fab.style, {
             width: '56px',

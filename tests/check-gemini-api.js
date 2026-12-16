@@ -151,7 +151,7 @@ const tokens = { SNlM0e: 'token', cfb2h: 'build', FdrFJe: 'session' };
     ];
     assert.equal(compareTranscripts(actions, visibleActions).match, true, 'only latest follow-up labels are visible');
     const combinedActions = buildIntegratedMarkdown(actions, visibleActions).content;
-    assert(combinedActions.includes('A \\*literal\\* label'));
+    assert(combinedActions.includes(visibleActions[3].text));
     assert(!combinedActions.includes('Hidden click payload'));
     assert(!combinedActions.includes('<ElicitationsGroup'));
     assert(renderGeminiApiMarkdown(actions).includes('A \\*literal\\* label'), 'standalone API retains visible labels');
