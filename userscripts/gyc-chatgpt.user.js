@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GYC - ChatGPT
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.0
-// @description  AZA-Agent-Chat-Archive - ChatGPT 端對話匯出器；最後更新於 20261122
+// @version      1.5.1
+// @description  將 ChatGPT 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL    https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-chatgpt.user.js
 // @downloadURL  https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-chatgpt.user.js
 // @match        https://chatgpt.com/*
@@ -28,7 +28,7 @@
 
     // --- manual stop ---
     const MANUAL_STOP_MESSAGE = '已手動停止，未產生檔案';
-    const manualStop = { depth: 0, requested: false, button: null };
+    const manualStop = { depth: 0, requested: false, restore: null };
 
     function isManualStop(error) {
         return error?.manualStop === true;
@@ -41,32 +41,16 @@
         throw error;
     }
 
-    function beginManualStop() {
+    function beginManualStop(action) {
         if (manualStop.depth++ > 0) return;
         manualStop.requested = false;
-        const button = document.createElement('button');
-        button.textContent = '⏹ 停止';
-        button.title = '停止目前的捲動與收集，不產生檔案';
-        Object.assign(button.style, {
-            position: 'fixed', right: '30px', bottom: '100px', zIndex: '2147483647',
-            padding: '8px 14px', border: 'none', borderRadius: '18px',
-            background: '#d93025', color: '#fff', font: '600 13px system-ui, sans-serif',
-            cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,.3)'
-        });
-        button.addEventListener('click', () => {
-            manualStop.requested = true;
-            button.disabled = true;
-            button.textContent = '停止中…';
-        });
-        document.body.appendChild(button);
-        manualStop.button = button;
+        manualStop.restore = showStopRow(action, () => { manualStop.requested = true; });
     }
 
     function endManualStop() {
-        manualStop.depth = Math.max(0, manualStop.depth - 1);
-        if (manualStop.depth) return;
-        manualStop.button?.remove();
-        manualStop.button = null;
+        if (--manualStop.depth > 0) return;
+        manualStop.restore?.();
+        manualStop.restore = null;
         manualStop.requested = false;
     }
     // --- end manual stop ---
@@ -343,6 +327,84 @@
     const EXPORT_RENDERER_PROVIDER = 'chatgpt';
 // Shared Markdown rendering; embedded at build time, never loaded at runtime.
 // Provider parsing, and visibility remain in each userscript.
+    function styleExportTools(container) {
+        const [menu, fab] = container.children;
+        const style = container.ownerDocument.createElement('style');
+        const id = '#' + container.id;
+        style.textContent = `
+${id} {gap:10px!important;max-width:calc(100vw - 36px)}
+${id} > div {display:grid;width:min(224px,calc(100vw - 36px));box-sizing:border-box;padding:5px;gap:2px;background:#161b22;border:1px solid #414b59;border-radius:14px;box-shadow:0 10px 28px #0004;overflow:auto;max-height:calc(100dvh - 100px);transition:opacity .15s,transform .15s;transform-origin:bottom right}
+${id} > div > button {appearance:none;display:flex;align-items:center;gap:9px;text-align:left;width:100%;min-width:0;height:46px;padding:0 14px;border:0;border-radius:9px;background:transparent;color:#f0f5ff;font:600 15px/1.4 system-ui,sans-serif;white-space:nowrap;cursor:pointer;box-shadow:none}
+${id} > div > button:hover:enabled {background:#273344}
+${id} > div > button[data-stop] {background:#2b4b89}
+${id} > div > button[data-stop]:hover:enabled {background:#355ba1}
+${id} [data-stop]::before {content:"";width:10px;height:10px;flex:none;background:currentColor;border-radius:2px}
+${id} [data-stop] span {margin-left:auto;overflow:hidden;text-overflow:ellipsis;font:500 13px/1.5 system-ui,sans-serif;color:#e0eaff;font-variant-numeric:tabular-nums}
+${id} button:focus-visible {outline:2px solid #a8c8ff;outline-offset:-3px}
+${id} button:disabled {opacity:.8;cursor:default}
+${id} > button[aria-expanded=true] {font-size:0!important;width:44px!important;height:44px!important;background:#20252d!important;transform:none!important}
+${id} > button[aria-expanded=true] > * {display:none}
+${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-ui;color:#edf2fa}
+`;
+        container.append(style);
+        const sync = event => {
+            menu.inert = menu.style.pointerEvents !== 'auto';
+            fab.setAttribute('aria-expanded', String(!menu.inert));
+            if (event?.detail === 0 && !menu.inert) menu.querySelector('button:enabled')?.focus({ preventScroll: true });
+        };
+        sync();
+        fab.addEventListener('click', sync);
+        container.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !menu.inert) {
+                event.stopPropagation();
+                fab.click();
+                fab.focus();
+            }
+        });
+    }
+
+    // Keep the provider's original button as its progress sink. The replacement
+    // occupies exactly the same grid row, including during nested scans.
+    function showStopRow(action, requestStop) {
+        const stop = action.ownerDocument.createElement('button');
+        stop.type = 'button';
+        stop.dataset.stop = '';
+        stop.textContent = '停止';
+        stop.title = '停止目前工作，不產生檔案';
+        const progress = action.ownerDocument.createElement('span');
+        stop.append(progress);
+        const update = () => {
+            const label = action.textContent.trim();
+            const detail = label.split('｜').at(-1).replace(/^已存\s*/, '');
+            progress.textContent = /匯出$|到頂端$/.test(label) ? '準備中' : detail;
+            stop.title = '停止目前工作 · ' + label;
+        };
+        const watch = new MutationObserver(update);
+        watch.observe(action, { childList: true, characterData: true, subtree: true });
+        update();
+        const others = [...action.parentElement.children].filter(row => row !== action && !row.disabled);
+        for (const row of others) row.disabled = true;
+        const focused = action.ownerDocument.activeElement === action;
+        action.replaceWith(stop);
+        if (focused) stop.focus({ preventScroll: true });
+        stop.addEventListener('click', () => {
+            requestStop();
+            watch.disconnect();
+            stop.disabled = true;
+            stop.textContent = '停止中…';
+        }, { once: true });
+        return () => {
+            watch.disconnect();
+            const active = stop.ownerDocument.activeElement;
+            const restoreFocus = active === stop || (focused && stop.disabled && active === stop.ownerDocument.body);
+            stop.replaceWith(action);
+            for (const row of others) row.disabled = false;
+            if (restoreFocus) queueMicrotask(() => {
+                if (action.ownerDocument.activeElement === action.ownerDocument.body) action.focus({ preventScroll: true });
+            });
+        };
+    }
+
     function formatTimeRange(messages, fallback = '') {
         const times = messages.map(message => message?.time || message?.createdAt || message?.date)
             .filter(Boolean).map(value => value instanceof Date ? value.toLocaleString('zh-TW') : String(value));
@@ -663,7 +725,7 @@
 [data-gyc-integrated] .gyc-stat{padding:14px 16px;border:1px solid light-dark(#e3e8ef,#303c4b);border-radius:12px;color:light-dark(#6b7785,#9eacbe)}
 [data-gyc-integrated] .gyc-stat strong{display:block;color:light-dark(#20262d,#f0f4f8);font-size:26px;font-weight:600;line-height:1.4}
 [data-gyc-integrated] .gyc-status{padding:14px 16px;border-radius:12px;background:light-dark(#eef8f1,#16372b);color:light-dark(#21663a,#a4e5bb);margin:0 0 18px}
-[data-gyc-integrated] .gyc-incomplete{background:light-dark(#fee2e2,#481d24);color:light-dark(#991b1b,#fecaca)}
+[data-gyc-integrated] .gyc-incomplete{background:light-dark(#fff6e6,#302a21);color:light-dark(#784609,#f5d6a3);border-left:3px solid #d39d51}
 [data-gyc-integrated] .gyc-layout{background:light-dark(#e0efff,#152c4b);color:light-dark(#174486,#add3ff)}
 [data-gyc-integrated] .gyc-review{background:light-dark(#fff5e5,#423019);color:light-dark(#85500c,#f5cc8f)}
 [data-gyc-integrated] .gyc-status strong{display:block;margin-bottom:3px}
@@ -710,20 +772,28 @@
         if (['incomplete', 'review'].includes(level)) status.setAttribute('role', 'alert');
         const titles = { incomplete: '核對不完整', review: '有內容待確認', layout: '正文相符，僅呈現方式不同',
             ok: integration.verification ? '訊息 ID、角色與順序已核對' : '兩個來源的正文相符' };
-        status.append(el('strong', '', unavailable ? '有來源取得失敗' : titles[level]));
-        const summary = ['正式正文採用頁面內容。'];
-        if (integration.verification) summary.push('僅檢查明顯截斷，未進行 API／DOM 正文逐字比對。');
-        else if (integration.compared) {
-            const counts = integration.counts;
-            if (differences.length) summary.push(`正文差異 ${counts.conflicts} 筆，僅 API ${counts.apiOnly} 筆，僅頁面 ${counts.domOnly} 筆。`);
+        const failure = apiCount === null && domCount === null ? '未取得對話'
+            : domCount === null ? '未取得頁面內容' : '未取得 API 資料';
+        status.append(el('strong', '', unavailable ? failure : titles[level]));
+        const summary = [];
+        if (unavailable) {
+            if (integration.entries.length) summary.push('可下載頁面正文，尚未核對 API。');
+            else if (integration.pending.length) summary.push(`僅取得 ${integration.pending.length} 則 API 訊息，已列入待確認附錄。`);
+        } else {
+            if (integration.verification) summary.push('以頁面為正文，未逐字比對 API。');
+            if (differences.length) {
+                const { conflicts, apiOnly, domOnly } = integration.counts;
+                const counts = [conflicts && '正文差異 ' + conflicts + ' 筆', apiOnly && '僅 API ' + apiOnly + ' 筆',
+                    domOnly && '僅頁面 ' + domOnly + ' 筆'].filter(Boolean);
+                if (counts.length) summary.push(counts.join('，') + '。');
+            }
             if (integration.alignment === 'sequence') summary.push('部分訊息依角色與順序推定配對。');
+            if (integration.incompleteReasons?.length) summary.push(integration.incompleteReasons.join('、') + '。');
+            if (integration.pending.length && integration.entries.length) summary.push(`${integration.pending.length} 則 API 內容另存待確認附錄。`);
         }
-        if (integration.incompleteReasons?.length) summary.push(integration.incompleteReasons.join('、') + '。');
-        if (integration.pending.length) summary.push(`${integration.pending.length} 則 API 內容另存待確認附錄。`);
-        status.append(el('span', '', summary.join('')));
+        if (summary.length) status.append(el('span', '', summary.join('')));
         panel.append(status);
         if (!integration.entries.length) heading.lastChild.textContent = integration.pending.length ? '僅取得待確認 API 資料' : '未取得可匯出訊息';
-        if (Object.keys(errors).length) panel.append(el('pre', '', Object.entries(errors).map(([key, value]) => `${key.toUpperCase()}：${value}`).join('\n')));
         const disclosure = (label, text, open = false) => {
             const details = el('details');
             details.open = open;
@@ -731,6 +801,10 @@
             panel.append(details);
             return details;
         };
+        if (Object.keys(errors).length) {
+            disclosure('查看失敗原因', Object.entries(errors).map(([key, value]) =>
+                key.toUpperCase() + '：' + value).join('\n'));
+        }
         const actions = el('div', 'gyc-actions');
         if (EXPORT_RENDERER_PROVIDER === 'gemini') panel.append(actions);
         if (EXPORT_RENDERER_PROVIDER === 'chatgpt') {
@@ -859,14 +933,6 @@
         return `${code}_${name}_${timestamp}${debugKind ? `_${debugKind}` : ''}.md`;
     }
     // END GENERATED EXPORT RENDERER
-
-    function styleExportTools(container) {
-        const fab = container.querySelector('button[aria-label*="AZA-Agent-Chat-Archive"]');
-        if (!fab) return;
-        const style = document.createElement('style');
-        style.textContent = `#${container.id} button:not([aria-label*="AZA-Agent-Chat-Archive"]){font-family:system-ui,sans-serif!important;font-size:13px!important;font-weight:600!important;border-radius:10px!important;border:1px solid #71809655!important;box-shadow:0 4px 16px #0002!important;background:#202b3c!important;color:#f5f8ff!important;padding:10px 15px!important}#${container.id} button:focus-visible{outline:3px solid #89b4ff!important;outline-offset:3px}#${container.id} button:disabled{opacity:.65!important;cursor:wait!important}`;
-        container.append(style);
-    }
 
     if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
         module.exports = { parseApiConversation, buildMarkdown, formatApiDate, isPersonalChatRoute, getConversationIdFromUrl, integrateTranscripts, buildIntegratedMarkdown };
@@ -1628,8 +1694,7 @@
     async function scrollToTop(button) {
         if (!button || button.disabled) return;
         const originalText = button.textContent;
-        button.disabled = true;
-        beginManualStop();
+        beginManualStop(button);
         try {
             const scroller = findScrollContainer();
             const reached = await moveToTop(scroller, FAST_UPWARD_WAIT, button);
@@ -1654,8 +1719,7 @@
     async function processAndExport(config, button, collectOnly = false) {
         if (!button || (button.disabled && !collectOnly)) return;
         const originalText = button.textContent;
-        button.disabled = true;
-        beginManualStop();
+        beginManualStop(button);
 
         try {
             const scroller = findScrollContainer();
@@ -1862,7 +1926,7 @@
     async function processApiExport(button) {
         if (!button || button.disabled) return;
         const originalText = button.textContent;
-        button.disabled = true;
+        beginManualStop(button);
         try {
             if (!isPersonalChatRoute()) {
                 throw new Error('API匯出不支援目前網址或群聊，請用正常匯出');
@@ -1870,7 +1934,9 @@
             const id = getConversationIdFromUrl();
             if (!id) throw new Error('URL 中找不到 conversation id');
             const token = await fetchAccessToken();
+            throwIfStopped();
             const payload = await fetchConversationApi(id, token);
+            throwIfStopped();
             const parsed = parseApiConversation(payload);
             if (!parsed.messages.length) throw new Error('API 沒有可匯出的可見訊息');
             const { filename, content } = buildMarkdown(parsed, payload && payload.title);
@@ -1885,8 +1951,11 @@
                 a.remove();
                 setTimeout(() => URL.revokeObjectURL(url), 1500);
             });
-        } catch (error) { showNotification('API匯出失敗，請用正常匯出', true);
+        } catch (error) {
+            if (manualStop.requested) return showNotification(MANUAL_STOP_MESSAGE);
+            showNotification('API匯出失敗，請用正常匯出', true);
         } finally {
+            endManualStop();
             button.disabled = false;
             button.textContent = originalText;
         }
@@ -1970,14 +2039,14 @@
         let api = null;
         let dom = null;
         const errors = {};
-        button.disabled = true;
-        beginManualStop();
+        beginManualStop(button);
         try {
             try {
                 const id = getConversationIdFromUrl(new URL(scope).pathname);
                 if (!id) throw new Error('API 不支援目前網址或群聊');
                 button.textContent = '取得 API 對話…';
                 const token = await fetchAccessToken();
+                throwIfStopped();
                 const payload = await fetchConversationApi(id, token);
                 api = parseApiConversation(payload);
                 if (!api.messages.length) {
@@ -2029,74 +2098,12 @@
         });
 
         const menu = document.createElement('div');
-        Object.assign(menu.style, {
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '7px',
-            padding: '8px',
-            background: 'rgba(8,8,8,.88)',
-            border: '1px solid rgba(255,255,255,.1)',
-            borderRadius: '18px',
-            boxShadow:
-                '0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.04)',
-            backdropFilter: 'blur(14px)',
-            opacity: '0',
-            transform: 'translateY(20px) scale(.9)',
-            pointerEvents: 'none',
-            transition: 'all .25s ease',
-            transformOrigin: 'bottom right'
-        });
-
-        const commonStyle = {
-            padding: '11px 16px',
-            color: '#f5f5f5',
-            background: 'linear-gradient(180deg, #1d1d1d 0%, #151515 100%)',
-            border: '1px solid rgba(255,255,255,.12)',
-            borderRadius: '12px',
-            cursor: 'pointer',
-            fontWeight: '650',
-            fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
-            letterSpacing: '.01em',
-            textAlign: 'left',
-            boxShadow:
-                '0 4px 12px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.04)',
-            whiteSpace: 'nowrap',
-            fontSize: '14px',
-            transition:
-                'background .16s ease, border-color .16s ease, ' +
-                'transform .16s ease, box-shadow .16s ease'
-        };
+        menu.style.opacity = '0';
+        menu.style.pointerEvents = 'none';
         const makeButton = (text, handler) => {
             const button = document.createElement('button');
+            button.type = 'button';
             button.textContent = text;
-            Object.assign(button.style, commonStyle);
-            button.addEventListener('mouseenter', () => {
-                button.style.background =
-                    'linear-gradient(180deg, #292929 0%, #202020 100%)';
-                button.style.borderColor = 'rgba(255,255,255,.24)';
-                button.style.transform = 'translateY(-1px)';
-                button.style.boxShadow =
-                    '0 7px 18px rgba(0,0,0,.38), ' +
-                    'inset 0 1px 0 rgba(255,255,255,.07)';
-            });
-            button.addEventListener('mouseleave', () => {
-                button.style.background =
-                    'linear-gradient(180deg, #1d1d1d 0%, #151515 100%)';
-                button.style.borderColor = 'rgba(255,255,255,.12)';
-                button.style.transform = 'translateY(0)';
-                button.style.boxShadow =
-                    '0 4px 12px rgba(0,0,0,.28), ' +
-                    'inset 0 1px 0 rgba(255,255,255,.04)';
-            });
-            button.addEventListener('mousedown', () => {
-                button.style.background = '#0b0b0b';
-                button.style.transform = 'translateY(0)';
-            });
-            button.addEventListener('mouseup', () => {
-                button.style.background =
-                    'linear-gradient(180deg, #292929 0%, #202020 100%)';
-                button.style.transform = 'translateY(-1px)';
-            });
             button.addEventListener('click', handler);
             return button;
         };
@@ -2105,7 +2112,7 @@
             '↑  到頂端',
             event => scrollToTop(event.currentTarget)
         );
-        const apiButton = makeButton('API匯出', event => processApiExport(event.currentTarget));
+        const apiButton = makeButton('API 匯出', event => processApiExport(event.currentTarget));
         const combinedButton = makeButton('綜合匯出', event => processCombinedExport(event.currentTarget));
         const normalButton = makeButton('正常匯出', event => processAndExport({
             upWait: FAST_UPWARD_WAIT,
@@ -2125,7 +2132,7 @@
                 <path fill="currentColor"
                     d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654 2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/>
             </svg>`;
-        fab.title = "AZA-Agent-Chat-Archive - ChatGPT 1.5.0";
+        fab.title = "AZA-Agent-Chat-Archive - ChatGPT 1.5.1";
         fab.setAttribute('aria-label', fab.title);
         Object.assign(fab.style, {
             width: '56px',

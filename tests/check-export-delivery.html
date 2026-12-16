@@ -20,10 +20,11 @@
         const standalone = provider === 'gemini' ? 'renderGeminiApiMarkdown' : provider === 'grok' ? 'buildTimelineMarkdown' : 'buildMarkdown';
         const observer = /const observer = new MutationObserver\([^\n]+\);/;
         assert(observer.test(source), `${site}: missing fixture injection seam`);
-        win.eval(source.replace(observer, `globalThis.deliveryFixture = {showCombinedResults, createButton, standalone: ${standalone}}; getTimestamp = () => '20261108_181527'; createButton(); return;`));
+        win.eval(source.replace(observer, `globalThis.deliveryFixture = {showCombinedResults, createButton, beginManualStop, endManualStop, manualStop, processAndExport: typeof processAndExport === 'function' ? processAndExport : null, standalone: ${standalone}}; getTimestamp = () => '20261108_181527'; createButton(); return;`));
         const fixture = win.deliveryFixture;
         assert(fixture, `${site}: fixture exposure failed`);
         const version = source.match(/^\/\/ @version\s+(\S+)/m)[1];
+        assert(source.includes('@description  將 ' + site + ' 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。'), site + ': description differs');
         const fab = doc.querySelector('button[aria-label^="AZA-Agent-Chat-Archive"]');
         assert(fab?.title === `AZA-Agent-Chat-Archive - ${site} ${version}`, `${site}: actual tooltip differs from @version`);
         fab.click();
@@ -32,6 +33,58 @@
         assert(labels.length === 4 && labels[0].includes('到頂端') && labels[1] === '綜合匯出' && labels[2] === 'API匯出' && labels[3] === '正常匯出', `${site}: menu order ${labels}`);
         const positions = menuButtons.map(button => button.getBoundingClientRect().top);
         assert(positions.every((top, index) => !index || top > positions[index - 1]), `${site}: visual menu order`);
+        frame.width = '320';
+        frame.height = '360';
+        assert(doc.activeElement === menuButtons[0], site + ': keyboard open focus');
+        for (const action of menuButtons) {
+            action.focus();
+            const menu = action.parentElement;
+            const position = [...menu.children].indexOf(action);
+            const label = action.textContent;
+            const height = menu.offsetHeight;
+            fixture.beginManualStop(action);
+            fixture.beginManualStop(action);
+            action.textContent = '載入歷史｜40 回合';
+            await Promise.resolve();
+            const stop = menu.children[position];
+            assert(menu.children.length === 4 && menu.offsetHeight === height && stop.matches('[data-stop]'), site + ': stop must replace the selected row');
+            assert(doc.activeElement === stop, site + ': focus follows stop control');
+            assert(stop.offsetWidth <= win.innerWidth && menu.offsetHeight <= win.innerHeight, site + ': narrow layout');
+            assert(stop.textContent === '停止40 回合' && !stop.disabled, site + ': progress on active row');
+            assert(menu.querySelectorAll('button:disabled').length === 3, site + ': concurrent exports blocked');
+            stop.click();
+            assert(fixture.manualStop.requested && stop.disabled, site + ': row cancels the run');
+            fixture.endManualStop();
+            assert(stop.isConnected, site + ': nested stop missing');
+            fixture.endManualStop();
+            action.textContent = label;
+            await Promise.resolve();
+            assert(doc.activeElement === action, site + ': restored focus');
+            assert(menu.children[position] === action && !menu.querySelector(':disabled'), site + ': original menu restored');
+        }
+        doc.activeElement.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        assert(doc.activeElement === fab && fab.getAttribute('aria-expanded') === 'false', site + ': keyboard close');
+        fab.click();
+        frame.width = '700';
+        frame.height = '500';
+        if (provider === 'gemini') {
+            const chat = doc.createElement('infinite-scroller');
+            chat.className = 'chat-history';
+            chat.style.cssText = 'display:block;overflow:auto;height:250px';
+            chat.innerHTML = Array.from({ length: 40 }, (_, i) =>
+                '<div class="conversation-container" id="r_' + i + '"><user-query><div class="query-text">Question ' + i +
+                '</div></user-query><model-response><message-content><div class="markdown">Answer ' + i +
+                '</div></message-content></model-response></div>').join('');
+            doc.body.append(chat);
+            const config = { upWait: 1, baseWait: 1, minimumTurns: 54 };
+            const partial = await fixture.processAndExport(config, menuButtons[1], true);
+            assert(partial.turns.length === 80 && partial.warnings.some(w => w.includes('未確認完整歷史')), 'Keep visible rows when fewer turns are mounted');
+            const interrupted = fixture.processAndExport(config, menuButtons[1], true);
+            doc.querySelector('[data-stop]').click();
+            const stopped = await interrupted.then(() => false, error => error.manualStop);
+            assert(stopped && !doc.querySelector('[data-stop]'), 'Stop during history load must cancel and restore');
+            chat.remove();
+        }
         fab.click();
         const blobs = new Map(), downloads = [];
         win.URL.createObjectURL = blob => { const id = `blob:synthetic-${blobs.size}`; blobs.set(id, blob); return id; };
@@ -99,7 +152,11 @@
         const [body, appendix] = (await downloads.at(-1).blob.text()).split('\n## 待確認 API');
         assert(body.includes('Synthetic answer') && !body.includes('missing tail'), site + ': API leaked into page');
         assert(appendix?.includes('Synthetic answer missing tail'), site + ': missing API supplement');
-        rows.push(`PASS ${site}: menu, version, API/DOM Blob equality, filenames, conflict appendix`);
+        fixture.showCombinedResults('Synthetic', api, null, { dom: 'Synthetic DOM failure' });
+        const notice = doc.querySelector('.gyc-status.gyc-incomplete');
+        assert(notice?.textContent.includes('未取得頁面內容') && !notice.textContent.includes('正式正文採用'), site + ': accurate API-only notice');
+        assert(doc.querySelector('[data-gyc-integrated]').textContent.includes('Synthetic DOM failure'), site + ': diagnostics retained');
+        rows.push(`PASS ${site}: menu, version, API/DOM Blob equality, filenames, stop rows, conflict appendix`);
         doc.querySelector('button[aria-label="關閉整合匯出結果"]').click();
     }
     document.getElementById('result').textContent = rows.join('\n');
