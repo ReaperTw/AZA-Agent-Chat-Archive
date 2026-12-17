@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - Gemini
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.2
+// @version      1.5.3
 // @description  將 Gemini 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL    https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-gemini.user.js
 // @downloadURL  https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-gemini.user.js
@@ -77,6 +77,14 @@
             return match ? { type: 'del', raw: match[0], text: match[1], tokens: this.lexer.inlineTokens(match[1]) } : undefined;
         }
     }, extensions: [{
+        // Consume only the card line before the generic HTML block tokenizer
+        // can swallow the following product description, links and emphasis.
+        name: 'gycProductCard', level: 'block',
+        tokenizer(source) {
+            const match = /^ {0,3}<EntityCard entity_id="\d+" entity_type="product" title="[^"\n]+"\/>[ \t]*\n(?=[^\s<])/.exec(source);
+            if (match) return { type: 'gycProductCard', raw: match[0] };
+        }
+    }, {
         // Inline disclosure payloads have no text node in the collapsed page.
         // Use an inline token so code, escaped examples and malformed tags survive.
         name: 'gycExpansion', level: 'inline',
@@ -195,7 +203,7 @@
         }).join('');
         const blocks = tokens => (tokens ?? []).map(token => {
             switch (token.type) {
-                case 'space': case 'def': case 'hr': return '';
+                case 'space': case 'def': case 'hr': case 'gycProductCard': return '';
                 case 'list': return token.items.map(item => blocks(item.tokens).replace(/^ {1,3}(?=\S)/gm, '')).join('\n');
                 case 'blockquote': return blocks(token.tokens);
                 case 'table': return [token.header, ...token.rows].map(row => row.map(cell => inline(cell.tokens)).join('\t')).join('\n');
@@ -1795,7 +1803,7 @@ if (typeof document !== 'undefined') {
 
             const fab = document.createElement('button');
             fab.textContent = '✦';
-            fab.title = 'AZA-Agent-Chat-Archive - Gemini 1.5.2';
+            fab.title = 'AZA-Agent-Chat-Archive - Gemini 1.5.3';
             fab.setAttribute('aria-label', fab.title);
             Object.assign(fab.style, {
                 width: '56px',

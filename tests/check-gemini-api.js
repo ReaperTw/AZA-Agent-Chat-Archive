@@ -128,6 +128,18 @@ const tokens = { SNlM0e: 'token', cfb2h: 'build', FdrFJe: 'session' };
     assert(!equivalent('Before<Expansion other="ABC">keep</Expansion>After', 'BeforeAfter'));
     assert(!equivalent('Before\`' + expansion + '\`After', 'BeforeAfter'));
     assert(!equivalent('~~~xml\n' + expansion + '\n~~~', ''));
+    const card = '<EntityCard entity_id="9007199254740993123" entity_type="product" title="Sample 150ml"/>';
+    const shopping = '### Products\n\n' + card + '\n[Sample](http://googleusercontent.com/shopping_content/0_link) **A**\n\n' +
+        card + '\nSample **B**';
+    assert(equivalent(shopping, 'Products\nSample A\nSample B'), 'product cards must not swallow the next Markdown paragraph');
+    assert(!equivalent(shopping, 'Products\nSample A\nSample C'));
+    assert(!equivalent('~~~xml\n' + card + '\n~~~', ''));
+    assert(!equivalent('Example: ' + card, 'Example:'));
+    assert(!equivalent(card.replace('product', 'unknown') + '\nBody', 'Body'));
+    assert(!equivalent(card, ''), 'a standalone card without a description stays visible for review');
+    const sourceCard = turn(19);
+    sourceCard[3][0][0][1][0] = shopping;
+    assert(renderGeminiApiMarkdown(parseGeminiApiData([sourceCard]).turns).includes(card));
     const picture = '<Image alt="diagram" caption="example" src="asset"/>';
     const withImage = 'Intro\n' + picture + '\nAfter';
     assert(equivalent(withImage, 'Intro\nAfter'), 'image renderer metadata is not visible prose');
