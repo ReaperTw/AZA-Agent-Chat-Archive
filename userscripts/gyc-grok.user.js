@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - Grok
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.1
+// @version      1.5.2
 // @description  將 Grok 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL   https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
 // @downloadURL https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
@@ -300,6 +300,9 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                     ? orderedUserMarkdown(prepared.body) : message.orderedUserList;
                 return { id, role: message.role, body: prepared.body, list, prepared };
             });
+            for (let i = 1; i < rows.length; i++) {
+                if (rows[i].role === 'assistant' && rows[i - 1].role === 'user') rows[i].question = rows[i - 1];
+            }
             return { counts, rows };
         };
         const a = prepare(apiMessages, 'api'), d = prepare(domMessages, 'dom');
@@ -311,6 +314,12 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             if (x.id && y.id) return x.id === y.id && a.counts.get(x.id) === 1 && d.counts.get(y.id) === 1 ? idWeight : 0;
             if ((x.id && (d.counts.has(x.id) || a.counts.get(x.id) > 1)) ||
                 (y.id && (a.counts.has(y.id) || d.counts.get(y.id) > 1))) return 0;
+            // A repeated answer from a missing turn is weaker evidence than the
+            // same immediately preceding question. Never override a source ID.
+            if (x.question?.body && y.question?.body && sameBody(x.question, y.question) &&
+                (!x.question.id || !y.question.id || x.question.id === y.question.id)) {
+                return sameBody(x, y) ? 7 : 6;
+            }
             if (sameBody(x, y)) return x.role === 'user' ? 8 : 5;
             return 3;
         }
@@ -320,7 +329,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const pairs = new Map();
         const direct = n === m && a.rows.every((x, i) => {
             const weight = score(x, d.rows[i]);
-            return weight === idWeight || weight > 3;
+            return weight === idWeight || (weight > 0 && sameBody(x, d.rows[i]));
         });
         if (direct) {
             for (let i = 0; i < n; i++) pairs.set(i, i);
@@ -1573,7 +1582,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
 
         const fab = document.createElement('button');
         fab.innerText = '𝕏';
-        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.1';
+        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.2';
         fab.setAttribute('aria-label', fab.title);
         Object.assign(fab.style, {
             width: '56px',

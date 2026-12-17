@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - Gemini
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.1
+// @version      1.5.2
 // @description  將 Gemini 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL    https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-gemini.user.js
 // @downloadURL  https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-gemini.user.js
@@ -77,6 +77,15 @@
             return match ? { type: 'del', raw: match[0], text: match[1], tokens: this.lexer.inlineTokens(match[1]) } : undefined;
         }
     }, extensions: [{
+        // Inline disclosure payloads have no text node in the collapsed page.
+        // Use an inline token so code, escaped examples and malformed tags survive.
+        name: 'gycExpansion', level: 'inline',
+        start: source => source.indexOf('<Expansion '),
+        tokenizer(source) {
+            const match = /^<Expansion term="[^"<>\n]+">[^<>\n]+<\/Expansion>/.exec(source);
+            if (match) return { type: 'gycExpansion', raw: match[0], text: '' };
+        }
+    }, {
         name: 'gycMath', level: 'inline',
         start: source => source.indexOf('$'),
         tokenizer(source) {
@@ -156,7 +165,19 @@
                 displayMathKeys.push(key);
                 return key + (marker && !literalMarker ? marker : '');
             });
-        const inline = tokens => (tokens ?? []).map(token => {
+        // Gemini emits a native image as a standalone HTML token. Leave code,
+        // inline examples, unknown attributes and the original API text intact.
+        const imageLine = raw => {
+            const match = /^<Image alt="([^"\n]*)" caption="([^"\n]*)" src="([^"\n]+)"\s*\/>$/.exec(raw.trim());
+            if (!match) return false;
+            attachments.push({ type: 'image', alt: decode(match[1]), caption: decode(match[2]) });
+            return true;
+        };
+        const inline = tokens => (tokens ?? []).map((token, i) => {
+            if (token.type === 'html' &&
+                (!i || /\n[ \t]*$/.test(tokens[i - 1].raw)) &&
+                (i + 1 === tokens.length || /^[ \t]*\n/.test(tokens[i + 1].raw)) &&
+                imageLine(token.raw)) return '';
             if (token.tokens) return inline(token.tokens);
             if (token.type === 'gycMath') return keepCode(token.text);
             if (token.type === 'br') return '\n';
@@ -179,7 +200,7 @@
                 case 'blockquote': return blocks(token.tokens);
                 case 'table': return [token.header, ...token.rows].map(row => row.map(cell => inline(cell.tokens)).join('\t')).join('\n');
                 case 'code': return keepCode(token.text);
-                case 'html': return token.text;
+                case 'html': return imageLine(token.raw) ? '' : token.text;
                 default: return token.tokens ? inline(token.tokens) : decode(token.text ?? token.raw ?? '');
             }
         }).filter(Boolean).join('\n');
@@ -693,6 +714,9 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                     ? orderedUserMarkdown(prepared.body) : message.orderedUserList;
                 return { id, role: message.role, body: prepared.body, list, prepared };
             });
+            for (let i = 1; i < rows.length; i++) {
+                if (rows[i].role === 'assistant' && rows[i - 1].role === 'user') rows[i].question = rows[i - 1];
+            }
             return { counts, rows };
         };
         const a = prepare(apiMessages, 'api'), d = prepare(domMessages, 'dom');
@@ -704,6 +728,12 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             if (x.id && y.id) return x.id === y.id && a.counts.get(x.id) === 1 && d.counts.get(y.id) === 1 ? idWeight : 0;
             if ((x.id && (d.counts.has(x.id) || a.counts.get(x.id) > 1)) ||
                 (y.id && (a.counts.has(y.id) || d.counts.get(y.id) > 1))) return 0;
+            // A repeated answer from a missing turn is weaker evidence than the
+            // same immediately preceding question. Never override a source ID.
+            if (x.question?.body && y.question?.body && sameBody(x.question, y.question) &&
+                (!x.question.id || !y.question.id || x.question.id === y.question.id)) {
+                return sameBody(x, y) ? 7 : 6;
+            }
             if (sameBody(x, y)) return x.role === 'user' ? 8 : 5;
             return 3;
         }
@@ -713,7 +743,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const pairs = new Map();
         const direct = n === m && a.rows.every((x, i) => {
             const weight = score(x, d.rows[i]);
-            return weight === idWeight || weight > 3;
+            return weight === idWeight || (weight > 0 && sameBody(x, d.rows[i]));
         });
         if (direct) {
             for (let i = 0; i < n; i++) pairs.set(i, i);
@@ -1099,7 +1129,30 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             label.textContent = button.querySelector('.elicitation-label')?.textContent || '';
             button.replaceWith(label);
         }
+        // A Gemini citation splits a sentence into inline spans. The rendered
+        // clone can insert a block boundary before the punctuation even though
+        // the actual text nodes are adjacent. Join only these proven fragments.
+        const citedParagraphs = new Set([...clone.querySelectorAll('sources-carousel-inline, .source-inline-chip-container')]
+            .map(chip => chip.closest('p')).filter(Boolean));
         clone.querySelectorAll('.source-inline-chip-container').forEach(node => node.remove());
+        for (const wrapper of clone.querySelectorAll('sources-carousel-inline, source-inline-chip')) {
+            if (!wrapper.textContent.trim() && !wrapper.querySelector('img, video, math')) wrapper.remove();
+        }
+        let joinMarker = 'GYC_CITATION_JOIN_';
+        while (clone.textContent.includes(joinMarker)) joinMarker += '_';
+        const readText = () => cleanContent(clone.innerText.replace(new RegExp('[ \\t]*\\n?' + joinMarker, 'g'), ''));
+        for (const paragraph of citedParagraphs) {
+            for (const span of paragraph.querySelectorAll(':scope > span')) {
+                if (!/^[。！？：，；、]/.test(span.textContent) || span.closest('pre, code')) continue;
+                let prev = span.previousSibling;
+                while (prev && (prev.nodeType === 8 || (['SPAN', 'RESPONSE-ELEMENT'].includes(prev.nodeName) && !prev.textContent))) prev = prev.previousSibling;
+                if (!prev || prev.nodeName !== 'SPAN' || !/\S$/.test(prev.textContent) || prev.querySelector('br')) continue;
+                // Keep nested emphasis and math. Explicit newlines, br and
+                // separate paragraphs are never folded.
+                span.prepend(document.createTextNode(joinMarker));
+                span.style.setProperty('display', 'inline', 'important');
+            }
+        }
         for (const math of clone.querySelectorAll('[data-math], .katex')) {
             if (!clone.contains(math)) continue;
             const tex = math.getAttribute('data-math') ?? math.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
@@ -1133,7 +1186,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                 const rows = [...table.rows].map(row => [...row.cells].map(cell => cleanContent(cell.innerText)).join('\t'));
                 table.replaceWith(document.createTextNode('\n' + rows.join('\n') + '\n'));
             }
-            comparisonBody = cleanContent(clone.innerText);
+            comparisonBody = readText();
             for (const node of clone.querySelectorAll('strong, b, em, i, del, s')) {
                 const marker = /^(STRONG|B)$/.test(node.tagName) ? '**' : /^(DEL|S)$/.test(node.tagName) ? '~~' : '*';
                 node.prepend(document.createTextNode(marker));
@@ -1152,7 +1205,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                 prefix.textContent = indent + marker;
                 target.prepend(prefix);
             }
-            text = cleanContent(clone.innerText);
+            text = readText();
         } finally { clone.remove(); }
         codeMarkdown.forEach((value, index) => { text = text.replaceAll(`${prefix}${index}_END`, value); });
         return { text, comparisonBody, comparisonCode: { prefix, values }, citations, warnings: bodyWarnings };
@@ -1299,36 +1352,98 @@ if (typeof document !== 'undefined') {
         }
 
 
-        const domTurnCache = new WeakMap();
-        function collectTurns(scroller, timeline, warnings) {
+        function visibleMessage(node, scroller) {
+            if (node.closest('[hidden], [aria-hidden="true"]')) return false;
+            for (let parent = node; parent && parent !== scroller; parent = parent.parentElement) {
+                if (getComputedStyle(parent).display === 'none') return false;
+            }
+            return getComputedStyle(node).visibility !== 'hidden';
+        }
+
+        // Insert a late group beside its existing neighbours. Map.set alone
+        // would leave it at the end even if the DOM later shows the full order.
+        function mergeSnapshot(timeline, snapshot, warnings) {
+            if (!snapshot.size) return;
+            const existing = [...timeline.keys()];
+            const positions = new Map(existing.map((key, i) => [key, i]));
+            let cursor = 0;
+            const merged = new Map();
+            const pending = [];
+            for (const [key, turn] of snapshot) {
+                if (!positions.has(key)) {
+                    pending.push([key, turn]);
+                    continue;
+                }
+                const index = positions.get(key);
+                if (index < cursor && !warnings.includes('頁面回合順序不一致，未確認完整歷史')) {
+                    warnings.push('頁面回合順序不一致，未確認完整歷史');
+                }
+                while (cursor < index) {
+                    const old = existing[cursor++];
+                    if (!snapshot.has(old)) merged.set(old, timeline.get(old));
+                }
+                for (const [id, value] of pending) merged.set(id, value);
+                pending.length = 0;
+                merged.set(key, turn);
+                cursor = Math.max(cursor, index + 1);
+            }
+            if (!cursor && timeline.size) {
+                for (const [key, turn] of snapshot) timeline.set(key, turn);
+                return;
+            }
+            for (const [key, turn] of pending) merged.set(key, turn);
+            for (; cursor < existing.length; cursor++) {
+                const key = existing[cursor];
+                if (!snapshot.has(key)) merged.set(key, timeline.get(key));
+            }
+            timeline.clear();
+            for (const [key, turn] of merged) timeline.set(key, turn);
+        }
+
+        function collectTurns(scroller, timeline, warnings, cache, expectedIds) {
+            const snapshot = new Map();
             const current = [...scroller.querySelectorAll('user-query, model-response')];
             const nodes = current.length ? current : [...scroller.querySelectorAll('.user-query-bubble-with-background, .model-response')];
             for (const node of nodes) {
+                if (!visibleMessage(node, scroller)) continue;
                 const user = node.tagName === 'USER-QUERY' || node.classList.contains('user-query-bubble-with-background');
                 const type = user ? 'user' : 'ai';
-                const id = node.closest('.conversation-container')?.id;
+                const rawId = node.closest('.conversation-container')?.id;
+                // Some Gemini pages omit the API prefix. Only use the expanded
+                // value when the current conversation actually supplied that ID.
+                const id = rawId && /^[a-f0-9]+$/i.test(rawId) && expectedIds.has('r_' + rawId)
+                    ? 'r_' + rawId : rawId;
                 const key = id ? `${id}:${type}` : node;
-                if (!id && !warnings.includes('部分頁面訊息缺少穩定回合 ID，無法確認重掛載後的完整順序')) warnings.push('部分頁面訊息缺少穩定回合 ID，無法確認重掛載後的完整順序');
-                const fingerprint = node.textContent;
-                const cached = domTurnCache.get(node);
-                if (cached?.fingerprint === fingerprint && cached.key === key) {
-                    for (const warning of cached.turn.warnings || []) if (!warnings.includes(warning)) warnings.push(warning);
-                    timeline.set(key, cached.turn);
+                if (snapshot.has(key)) {
+                    if (!warnings.includes('同一回合有多份可見訊息，無法確認目前回答')) warnings.push('同一回合有多份可見訊息，無法確認目前回答');
                     continue;
                 }
-                const body = user ? null : node.querySelector('message-content .markdown, .markdown');
+                if (!id && !warnings.includes('部分頁面訊息缺少穩定回合 ID，無法確認重掛載後的完整順序')) warnings.push('部分頁面訊息缺少穩定回合 ID，無法確認重掛載後的完整順序');
+                const body = user ? node : [...node.querySelectorAll('.markdown')].find(item => visibleMessage(item, scroller));
+                // Virtualized rows can keep their shell after evicting the markdown.
+                // Do not replace a known answer with an empty shell on the next pass.
+                if (!body && id && timeline.has(key)) {
+                    snapshot.set(key, timeline.get(key));
+                    continue;
+                }
+                const fingerprint = body?.innerHTML;
+                const cached = cache.get(node);
+                if (cached && cached.key === key && cached.fingerprint === fingerprint) {
+                    snapshot.set(key, cached.turn);
+                    continue;
+                }
                 let result = user ? { text: readGeminiQuery(node) }
                     : body ? readDomBody(body) : { text: '', comparisonBody: '' };
-                for (const warning of result.warnings || []) if (!warnings.includes(warning)) warnings.push(warning);
                 if (!result.text) {
                     const image = user && node.querySelector('img');
-                    if (!image && !warnings.includes('部分頁面訊息沒有可識別的文字正文')) warnings.push('部分頁面訊息沒有可識別的文字正文');
-                    result = { text: image ? '> [圖片]' : '> [非文字內容]', comparisonBody: '' };
+                    result = { text: image ? '> [圖片]' : '> [非文字內容]', comparisonBody: '',
+                        warnings: image ? [] : ['部分頁面訊息沒有可識別的文字正文'] };
                 }
                 const turn = { type, sourceIds: id?.startsWith('r_') ? [key] : [], ...result };
-                domTurnCache.set(node, { fingerprint, key, turn });
-                timeline.set(key, turn);
+                cache.set(node, { fingerprint, key, turn });
+                snapshot.set(key, turn);
             }
+            mergeSnapshot(timeline, snapshot, warnings);
         }
 
         const delay = async ms => {
@@ -1434,7 +1549,9 @@ if (typeof document !== 'undefined') {
                 await loadHistoryTop(scroller, btn, config.upWait, config.checkScope, config.minimumTurns);
 
                 const timeline = new Map();
-                collectTurns(scroller, timeline, warnings);
+                const expectedIds = new Set(config.expectedIds);
+                const cache = new WeakMap();
+                collectTurns(scroller, timeline, warnings, cache, expectedIds);
                 const step = Math.max(1, Math.min(config.step || 800, Math.floor((scroller.clientHeight || window.innerHeight || 800) / 2)));
                 const estimated = Math.ceil((scroller.scrollHeight || 1) / step);
                 const maxPasses = Math.min(5000, Math.max(100, estimated * 4 + 50));
@@ -1443,14 +1560,13 @@ if (typeof document !== 'undefined') {
                     config.checkScope?.();
                     const before = scroller.scrollTop;
                     const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-                    const mounted = [...scroller.querySelectorAll('.conversation-container')];
-                    const allBodiesMounted = mounted.length > 0 && mounted.every(turn =>
-                        turn.querySelector('user-query') && turn.querySelector('model-response message-content .markdown'));
-                    // Structural capture already reads off-screen bodies. Only virtualized
-                    // or incomplete DOM needs viewport-by-viewport discovery.
-                    scroller.scrollTop = allBodiesMounted ? maxTop : Math.min(maxTop, before + step);
+                    // A mounted window can contain complete bodies while excluding
+                    // the middle of a long conversation. Skip only with ID coverage.
+                    const covered = config.expectedIds?.length && config.expectedIds.every(id =>
+                        timeline.has(id + ':user') && timeline.has(id + ':ai'));
+                    scroller.scrollTop = covered ? maxTop : Math.min(maxTop, before + step);
                     await delay(config.baseWait);
-                    collectTurns(scroller, timeline, warnings);
+                    collectTurns(scroller, timeline, warnings, cache, expectedIds);
                     const atBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 5;
                     if (atBottom && Math.abs(scroller.scrollTop - before) < 5) bottomStable++;
                     else bottomStable = 0;
@@ -1466,9 +1582,15 @@ if (typeof document !== 'undefined') {
                 }
 
                 const exportTurns = [...timeline.values()];
+                for (const turn of exportTurns) {
+                    for (const warning of turn.warnings || []) if (!warnings.includes(warning)) warnings.push(warning);
+                }
                 const captured = exportTurns.filter(turn => turn.type === 'user').length;
                 if (captured < config.minimumTurns) {
                     warnings.push(`未確認完整歷史（頁面 ${captured} 回合，API ${config.minimumTurns} 回合）`);
+                } else if (config.expectedIds?.some(id => timeline.has(id + ':user')) &&
+                    config.expectedIds.some(id => !timeline.has(id + ':user') || !timeline.has(id + ':ai'))) {
+                    warnings.push('未確認完整歷史，部分回合缺少對應的頁面問題或回答');
                 }
                 const out = renderGeminiApiMarkdown(exportTurns, warnings);
                 if (captureOnly) return { turns: exportTurns, warnings, out };
@@ -1600,7 +1722,13 @@ if (typeof document !== 'undefined') {
                 throwIfStopped();
                 try {
                     checkScope();
-                    dom = await processAndExport({ upWait: FAST_UPWARD_WAIT, step: FAST_SCROLL_STEP, baseWait: FAST_BASE_WAIT, checkScope, minimumTurns: api?.turns.filter(turn => turn.type === 'user').length || 0 }, btn, true);
+                    const questions = api?.turns.filter(turn => turn.type === 'user') || [];
+                    const ids = questions.map(turn => turn.sourceIds?.[0]?.replace(/:user$/, ''));
+                    const expectedIds = ids.every(id => id?.startsWith('r_')) && new Set(ids).size === ids.length ? ids : [];
+                    dom = await processAndExport({
+                        upWait: FAST_UPWARD_WAIT, step: FAST_SCROLL_STEP, baseWait: FAST_BASE_WAIT, checkScope,
+                        minimumTurns: questions.length, expectedIds
+                    }, btn, true);
                     checkScope();
                 } catch (error) {
                     if (isManualStop(error)) throw error;
@@ -1667,7 +1795,7 @@ if (typeof document !== 'undefined') {
 
             const fab = document.createElement('button');
             fab.textContent = '✦';
-            fab.title = 'AZA-Agent-Chat-Archive - Gemini 1.5.1';
+            fab.title = 'AZA-Agent-Chat-Archive - Gemini 1.5.2';
             fab.setAttribute('aria-label', fab.title);
             Object.assign(fab.style, {
                 width: '56px',

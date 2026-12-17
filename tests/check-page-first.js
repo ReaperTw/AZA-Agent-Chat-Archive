@@ -17,6 +17,12 @@ for (const site of ['gemini', 'grok', 'claude', 'chatgpt']) {
         assert.equal(paired.counts.conflicts, 2);
         assert.equal(paired.counts.apiOnly + paired.counts.domOnly, 0);
         assert.deepEqual(paired.pending.map(p=>p.domIndex), [4,10]);
+        const repeated = merge(turns('q1 A q2 B q3 C'), turns('q1 B q3 C'));
+        assert.deepEqual(repeated.entries.map(e => e.apiIndex), [1,2,5,6],
+            'a repeated answer in a missing turn cannot steal the previous question');
+        assert.equal(repeated.entries[1].kind, 'text');
+        const inverse = merge(turns('q1 B q3 C'), turns('q1 A q2 B q3 C'));
+        assert.deepEqual(inverse.entries.map(e => e.apiIndex), [1,2,null,null,3,4]);
         const gap = merge(turns('a b c d e f'), turns('a b e f'));
         assert.deepEqual(gap.entries.map(e => e.apiIndex), [1,2,5,6]);
     }

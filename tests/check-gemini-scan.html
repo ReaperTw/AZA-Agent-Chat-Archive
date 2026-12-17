@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Gemini scan regression</title>
+<pre id="result">Running</pre>
+<infinite-scroller class="chat-history" style="display:block;height:200px;overflow:auto"></infinite-scroller>
+<script>
+(async () => {
+    const source = await (await fetch('../userscripts/gyc-gemini.user.js')).text();
+    const seam = /const observer = new MutationObserver\([^\n]+\);/;
+    // All mount changes are synchronous in this fixture. Avoid background timer throttling.
+    window.eval(source.replace('await new Promise(resolve => setTimeout(resolve, ms));', 'await Promise.resolve();').replace(seam, 'createButton(); window.scan = processAndExport; window.merge = buildIntegratedMarkdown; return;'));
+    const chat = document.querySelector('infinite-scroller');
+    const action = document.querySelector('#gemini-export-fab-container div button');
+    const id = i => 'abcdef012345678' + i;
+    const row = i => '<div class="conversation-container" id="r_' + id(i) + '">' +
+        '<user-query><div class="query-text"><p class="query-text-line">Q' + i + '</p></div></user-query>' +
+        '<model-response><message-content><div class="markdown"><p>A' + i + '</p></div></message-content></model-response></div>';
+    const api = Array.from({ length: 5 }, (_, i) => [
+        {role:'user', sourceIds:['r_' + id(i) + ':user'], text:'Q'+i},
+        {role:'assistant', sourceIds:['r_' + id(i) + ':ai'], text:'A'+i}
+    ]).flat();
+    const errors = [];
+    async function run(name, render) {
+        let top = 0;
+        Object.defineProperties(chat, {
+            scrollTop: { configurable:true, get:()=>top, set(value) { top = Math.min(600, value); render(top); } },
+            scrollHeight: { configurable:true, get:()=>800 }
+        });
+        const {turns, warnings} = await scan({ upWait:1, baseWait:1, minimumTurns:5, expectedIds: [0,1,2,3,4].map(i=>'r_'+id(i)) }, action, true);
+        const dom = turns.map(t => ({ ...t, role:t.type === 'ai' ? 'assistant' : 'user' }));
+        const result = merge(api, dom);
+        if (result.alignment !== 'id' || !result.comparison.match || warnings.length || dom.length !== api.length ||
+            dom.some((m,i) => m.text !== api[i].text)) {
+            errors.push(name + ': ' + dom.map(m=>m.text).join(',') + ' warnings=' + warnings.length);
+        }
+    }
+    await run('hex ids', () => {
+        chat.innerHTML = [0,1,2,3,4].map(row).join('').replaceAll('id="r_', 'id="');
+    });
+    await run('window', top => {
+        const first = Math.floor(top / 200);
+        chat.innerHTML = row(first) + row(first+1);
+    });
+    await run('late middle', top => {
+        chat.innerHTML = (top ? [0,1,2,3,4] : [0,1,3,4]).map(row).join('');
+    });
+    await run('evicted body', top => {
+        chat.innerHTML = [0,1,2,3,4].map(row).join('');
+        if (top > 0) chat.querySelector('model-response').replaceChildren();
+    });
+    await run('late answer', top => {
+        chat.innerHTML = [0,1,2,3,4].map(row).join('');
+        if (!top) chat.querySelector('model-response').remove();
+    });
+    await run('hidden alternative', () => {
+        chat.innerHTML = [0,1,2,3,4].map(row).join('');
+        const hidden = chat.querySelector('model-response').cloneNode(true);
+        hidden.hidden = true;
+        hidden.querySelector('p').textContent = 'old draft';
+        chat.firstElementChild.append(hidden);
+    });
+    document.querySelector('#result').textContent = errors.length ? 'FAIL ' + errors.join(' | ') : 'PASS Gemini virtual windows, delayed middle and hidden alternative';
+})().catch(error => document.querySelector('#result').textContent = 'FAIL ' + error.stack);
+</script>

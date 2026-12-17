@@ -46,6 +46,12 @@
         body.innerHTML = '<p>Latest</p><elicitations><p>Explore Live</p><button class="elicitation-item" data-query="Hidden action"><span class="elicitation-label">Try Live</span></button></elicitations>';
         const controls = module.exports.readDomBody(body);
         if (!controls.text.includes('Try Live') || controls.text.includes('Hidden action')) throw new Error('DOM controls must export only visible labels');
+        const chip = '<sources-carousel-inline><source-inline-chip><div class="source-inline-chip-container">Ref</div></source-inline-chip></sources-carousel-inline>';
+        body.innerHTML = '<p><span>First</span><span style="display:block">。</span>' + chip + '</p>';
+        const cited = module.exports.readDomBody(body);
+        if (cited.text !== 'First。' || cited.comparisonBody !== 'First。') throw Error('Citation layout leaked a break into the saved text');
+        body.innerHTML = '<p><span>First</span><br><span>。</span>' + chip + '</p>';
+        if (module.exports.readDomBody(body).text !== 'First\n。') throw Error('Explicit break before punctuation must survive');
         const chat = document.createElement('infinite-scroller');
         chat.className = 'chat-history';
         chat.innerHTML = `<div class="conversation-container" id="turn_fixture">
