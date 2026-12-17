@@ -15,9 +15,7 @@ for (const provider of ['claude', 'gemini', 'grok']) {
 
     const conflict = buildIntegratedMarkdown([question, assistant('API answer')], [question, assistant('DOM answer')]);
     assert.equal(conflict.counts.conflicts, 1);
-    const [body, appendix] = conflict.content.split('\n## 待確認 API');
-    assert(body.includes('DOM answer') && !body.includes('API answer'));
-    assert(appendix.includes('API answer'));
+    assert(conflict.content.includes('DOM answer') && !conflict.content.includes('API answer'));
     const roleConflict = buildIntegratedMarkdown([user('same')], [assistant('same')]);
     assert.equal(roleConflict.counts.apiOnly, 1);
     assert.equal(roleConflict.counts.domOnly, 1);
@@ -26,7 +24,7 @@ for (const provider of ['claude', 'gemini', 'grok']) {
 
     const code = buildIntegratedMarkdown([assistant('```js\nx  y\n```')], [assistant('```js\nx y\n```')]);
     assert.equal(code.comparison.match, false);
-    assert(code.content.includes('x  y'));
+    assert(!code.content.includes('x  y'));
     assert(code.content.includes('x y'));
 
     const oneSide = buildIntegratedMarkdown([assistant('retained')], [], { domAvailable: false });
@@ -106,8 +104,9 @@ for (const provider of ['claude', 'gemini', 'grok']) {
         { ...assistant('Checking sources'), channel: 'commentary' },
         { ...assistant('Final answer'), channel: 'final' }
     ], [assistant('Final answer')]);
-    assert(progress.content.includes('Checking sources'));
-    assert(progress.content.indexOf('Checking sources') > progress.content.indexOf('Final answer'));
+    assert(!progress.content.includes('Checking sources'));
+    assert(progress.content.includes('Final answer'));
+    assert(progress.pending.some(row => row.api.text === 'Checking sources'));
 
     // Preserve each source's original order and every occurrence, including repeated turns,
     // unequal role runs, gaps larger than the comparator lookahead, and text conflicts.
@@ -118,12 +117,14 @@ for (const provider of ['claude', 'gemini', 'grok']) {
         if (scenario === 0) api.splice(1, 0, ...Array.from({ length: 55 }, (_, i) => assistant(`extra-${i}`)));
         if (scenario === 1) dom.splice(1, 0, ...Array.from({ length: 55 }, (_, i) => user(`page-extra-${i}`)));
         const integrated = buildIntegratedMarkdown(api, dom);
+        assert.equal((integrated.content.match(/^# (User|Model) /gm) || []).length, dom.length);
+        assert(!integrated.content.includes('## 待確認 API'));
         for (const [name, messages] of [['api', api], ['dom', dom]]) {
             const retained = integrated.rows.filter(entry => entry[name]);
             assert.deepEqual(retained.map(entry => entry[`${name}Index`]), messages.map((_, i) => i + 1));
             retained.forEach((entry, i) => {
                 assert.equal(entry[name], messages[i]);
-                assert(integrated.content.includes(messages[i].text));
+                if (name === 'dom') assert(integrated.content.includes(messages[i].text));
             });
         }
     }

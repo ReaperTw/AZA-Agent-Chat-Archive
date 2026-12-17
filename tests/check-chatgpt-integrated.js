@@ -2,7 +2,6 @@ const assert = require('node:assert/strict');
 const { buildIntegratedMarkdown } = require('../userscripts/gyc-chatgpt.user.js');
 const message = (id, role, text) => ({ sourceIds: id ? [id] : [], role, text });
 const hasIssue = (result, kind) => result.verification.issues.some(issue => issue.kind === kind);
-const mainBody = result => result.content.split('## 待確認 API 內容')[0];
 
 const api = [message('q', 'user', 'Question'), message('a', 'assistant', '<FutureWidget value="840"/>')];
 const dom = [message('q', 'user', 'Question'), message('a', 'assistant', 'Visible answer: 840')];
@@ -24,8 +23,7 @@ const missing = buildIntegratedMarkdown([
 ], dom);
 assert.equal(missing.verification.complete, false);
 assert.deepEqual(missing.pending.map(item => item.api.sourceIds), [['missing']]);
-assert(!mainBody(missing).includes('Answer absent from the page'));
-assert(missing.content.split('## 待確認 API 內容')[1].includes('Answer absent from the page'));
+assert(!missing.content.includes('Answer absent from the page'));
 
 // Equal counts and equal text cannot hide a different branch or unidentified messages.
 const branch = buildIntegratedMarkdown(api, [dom[0], message('other-branch', 'assistant', api[1].text)]);
@@ -52,8 +50,8 @@ assert.equal(duplicateDom.pending.length, 1);
 const roleMismatch = buildIntegratedMarkdown([message('x', 'user', 'original user')], [message('x', 'assistant', 'page assistant')]);
 assert(hasIssue(roleMismatch, 'role'));
 assert.equal(roleMismatch.pending.length, 1);
-assert(mainBody(roleMismatch).includes('page assistant'));
-assert(!mainBody(roleMismatch).includes('original user'));
+assert(roleMismatch.content.includes('page assistant'));
+assert(!roleMismatch.content.includes('original user'));
 const reordered = buildIntegratedMarkdown(api, [dom[1], dom[0]]);
 assert(hasIssue(reordered, 'order'));
 assert.deepEqual(reordered.entries.map(entry => entry.dom.sourceIds[0]), ['a', 'q']);
@@ -97,8 +95,8 @@ const domFailure = buildIntegratedMarkdown([message('only-api', 'assistant', pen
 assert(hasIssue(domFailure, 'dom-unavailable'));
 assert.equal(domFailure.entries.length, 0);
 assert.equal(domFailure.pending.length, 1);
-assert(domFailure.content.includes('````text\n' + pendingText + '\n````'));
-assert(!domFailure.content.includes('# Model 1'));
+assert(domFailure.content.includes(pendingText));
+assert(domFailure.content.includes('# Model 1'));
 assert.deepEqual(apiFailure.verification.issues.map(issue => issue.kind), ['api-unavailable']);
 assert.deepEqual(domFailure.verification.issues.map(issue => issue.kind), ['dom-unavailable']);
 
@@ -112,5 +110,5 @@ const unknownProgress = buildIntegratedMarkdown([
     { ...message('p', 'assistant', 'Unconfirmed commentary'), channel: 'commentary' }, api[1]
 ], [dom[1]]);
 assert.equal(unknownProgress.pending[0].api.text, 'Unconfirmed commentary');
-assert(!mainBody(unknownProgress).includes('Unconfirmed commentary'));
-console.log('ok ChatGPT: DOM body, ID/role/order checks, unconfirmed appendix, no body-equivalence claims');
+assert(!unknownProgress.content.includes('Unconfirmed commentary'));
+console.log('ok ChatGPT: DOM body, ID/role/order checks, single-copy export, no body-equivalence claims');

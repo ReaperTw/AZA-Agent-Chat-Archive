@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - Grok
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.3
+// @version      1.5.4
 // @description  將 Grok 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL   https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
 // @downloadURL https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
@@ -414,7 +414,8 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (options.branchConfirmed === false) incompleteReasons.push('目前分支未確認');
         if (apiAvailable && options.apiComplete === false) incompleteReasons.push('API 歷史未取完整');
         if (domAvailable && options.domComplete === false) incompleteReasons.push('DOM 歷史未取完整');
-        if (!result.entries.length && result.pending.length) incompleteReasons.push('沒有頁面正文；API 內容列於文末待確認');
+        result.useApi = !result.entries.length && apiAvailable && apiMessages.length > 0;
+        if (result.useApi) incompleteReasons.push('沒有頁面正文，採用 API 內容');
 
         // ChatGPT API text may contain non-page components. Check only direct
         // prefix loss on a single plain message, never certify body equality.
@@ -439,28 +440,15 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             : review ? 'review' : layout ? 'layout' : 'ok';
         const header = { ...options, incompleteReasons,
             time: formatTimeRange([apiMessages, domMessages].find(list => list.some(message => message?.time || message?.createdAt || message?.date)) || [], options.time) };
-        let content = renderEntries(result.entries.map(entry => {
+        const content = result.useApi ? renderEntries(apiMessages.map(message => ({
+            message: { ...message, text: message.visibleText ?? message.text }
+        })), header) : renderEntries(result.entries.map(entry => {
             const sources = entry.apiMessages || (['match', 'component'].includes(entry.kind) ? [{ ...entry.api,
                 citations: entry.metadata.citations ?? entry.api.citations,
                 attachments: entry.metadata.attachments ?? entry.api.attachments }] : []);
             return { message: entry.dom, sources: [...sources, entry.dom] };
         }), header);
-        if (result.pending.length) {
-            content += '\n## 待確認 API 內容（不屬於正式正文）\n\n';
-            for (const item of result.pending) {
-                const componentOnly = item.kind === 'component';
-                const text = componentOnly ? item.metadata.components.map(c => c.raw).join('\n')
-                    : String(item.api.visibleText ?? item.api.text ?? '');
-                let fenceLength = 3;
-                for (const match of text.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
-                const fence = '`'.repeat(fenceLength);
-                const target = (item.domIndex ? ` · 頁面 #${item.domIndex}` : '') + (componentOnly ? ' · 未驗證元件' : '');
-                content += `### 待確認 API #${item.apiIndex}（${item.api.role}）${target}\n\n${fence}text\n${text}\n${fence}\n\n`;
-                const supplement = componentOnly ? [] : formatComMetadata(item.api, text);
-                if (supplement.length) content += supplement.join('\n') + '\n\n';
-            }
-        }
-        return { ...result, content: content.trimEnd() + '\n' };
+        return { ...result, content };
     }
 
     function showIntegratedDialog({ id, site, title, apiCount, domCount, integration, errors = {}, notes = [], report = '', onDownload, onApi, onDom, onReport }) {
@@ -486,8 +474,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
 [data-gyc-integrated] .gyc-stat strong{display:block;color:light-dark(#20262d,#f0f4f8);font-size:26px;font-weight:600;line-height:1.4}
 [data-gyc-integrated] .gyc-status{padding:14px 16px;border-radius:12px;background:light-dark(#eef8f1,#16372b);color:light-dark(#21663a,#a4e5bb);margin:0 0 18px}
 [data-gyc-integrated] .gyc-incomplete{background:light-dark(#fff6e6,#302a21);color:light-dark(#784609,#f5d6a3);border-left:3px solid #d39d51}
-[data-gyc-integrated] .gyc-layout{background:light-dark(#e0efff,#152c4b);color:light-dark(#174486,#add3ff)}
-[data-gyc-integrated] .gyc-review{background:light-dark(#fff5e5,#423019);color:light-dark(#85500c,#f5cc8f)}
+[data-gyc-integrated] .gyc-layout,[data-gyc-integrated] .gyc-review{background:light-dark(#e0efff,#152c4b);color:light-dark(#174486,#add3ff)}
 [data-gyc-integrated] .gyc-status strong{display:block;margin-bottom:3px}
 [data-gyc-integrated] .gyc-actions{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 0}
 [data-gyc-integrated] .gyc-primary{background:light-dark(#245bc4,#89b4ff);border-color:transparent;color:light-dark(#fff,#12233f)}
@@ -519,7 +506,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         top.append(heading, closeButton);
         panel.append(top, el('p', 'gyc-title', title));
         const stats = el('div', 'gyc-stats');
-        for (const [label, value] of [['API 訊息', apiCount ?? '—'], ['頁面訊息', domCount ?? '—'], ['正式正文', integration.entries.length]]) {
+        for (const [label, value] of [['API 訊息', apiCount ?? '—'], ['頁面訊息', domCount ?? '—'], ['匯出訊息', integration.useApi ? apiCount : integration.entries.length]]) {
             const stat = el('div', 'gyc-stat', label);
             stat.append(el('strong', '', String(value)));
             stats.append(stat);
@@ -530,32 +517,22 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const components = integration.components || [];
         const level = integration.status || (unavailable ? 'incomplete' : differences.length ? 'review' : 'ok');
         const status = el('div', 'gyc-status gyc-' + level);
-        if (['incomplete', 'review'].includes(level)) status.setAttribute('role', 'alert');
-        const titles = { incomplete: '核對不完整', review: '有內容待確認', layout: '正文相符，僅呈現方式不同',
+        if (level === 'incomplete') status.setAttribute('role', 'alert');
+        const titles = { incomplete: '核對不完整', review: '已採用頁面內容', layout: '正文相符，僅呈現方式不同',
             ok: integration.verification ? '訊息 ID、角色與順序已核對' : '兩個來源的正文相符' };
         const failure = apiCount === null && domCount === null ? '未取得對話'
             : domCount === null ? '未取得頁面內容' : '未取得 API 資料';
         status.append(el('strong', '', unavailable ? failure : titles[level]));
         const summary = [];
-        if (unavailable) {
-            if (integration.entries.length) summary.push('可下載頁面正文，尚未核對 API。');
-            else if (integration.pending.length) summary.push(`僅取得 ${integration.pending.length} 則 API 訊息，已列入待確認附錄。`);
-        } else {
-            if (integration.verification) summary.push('以頁面為正文，未逐字比對 API。');
-            if (differences.length) {
-                const { conflicts, apiOnly, domOnly } = integration.counts;
-                const counts = [conflicts && '正文差異 ' + conflicts + ' 筆', apiOnly && '僅 API ' + apiOnly + ' 筆',
-                    domOnly && '僅頁面 ' + domOnly + ' 筆'].filter(Boolean);
-                if (counts.length) summary.push(counts.join('，') + '。');
-            }
-            if (components.length) summary.push(`未驗證元件標記 ${components.length} 個。`);
-            if (integration.alignment === 'sequence') summary.push('部分訊息依角色與順序推定配對。');
-            if (integration.incompleteReasons?.length) summary.push(integration.incompleteReasons.join('、') + '。');
-            if (integration.pending.length && integration.entries.length) summary.push(`${integration.pending.length} 則 API 內容另存待確認附錄。`);
+        if (integration.useApi) summary.push('已改用 API 內容。');
+        else if (unavailable && integration.entries.length) summary.push('可下載頁面正文。');
+        else if (level === 'review') summary.push('每則訊息只保留一份，差異詳見報告。');
+        if (level === 'incomplete' && !result.useApi && !unavailable && integration.incompleteReasons?.length) {
+            summary.push(integration.incompleteReasons.join('、') + '。');
         }
         if (summary.length) status.append(el('span', '', summary.join('')));
         panel.append(status);
-        if (!integration.entries.length) heading.lastChild.textContent = integration.pending.length ? '僅取得待確認 API 資料' : '未取得可匯出訊息';
+        if (!integration.entries.length) heading.lastChild.textContent = integration.useApi ? '已採用 API 內容' : '未取得可匯出訊息';
         const disclosure = (label, text, open = false) => {
             const details = el('details');
             details.open = open;
@@ -571,12 +548,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (EXPORT_RENDERER_PROVIDER === 'gemini') panel.append(actions);
         if (EXPORT_RENDERER_PROVIDER === 'chatgpt') {
             if (integration.verification.issues.length) {
-                disclosure('查看待確認事項', integration.verification.issues.map(formatVerificationIssue).join('\n'), true);
-            }
-            if (integration.pending.length) {
-                disclosure('待確認 API 內容（非正式正文）', integration.pending.map(item =>
-                    `API #${item.apiIndex} (${item.api.role})\n${item.api.text}`
-                ).join('\n\n────────────────────\n\n'));
+                disclosure('查看核對結果', integration.verification.issues.map(formatVerificationIssue).join('\n'));
             }
         } else if (EXPORT_RENDERER_PROVIDER === 'gemini') {
             if (components.length) disclosure('查看未驗證元件', componentReport(components));
@@ -616,7 +588,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                     const side = (name, message, pos) => message ? `${name} #${pos} (${message.role})\n${prepareComparisonMessage(message, name === 'API' ? 'api' : 'dom').body}` : `${name}：沒有此訊息`;
                     return `差異 ${index + 1}\n${side('API', item.api, item.apiIndex)}\n\n${side('DOM', item.dom, item.domIndex)}`;
                 }).join('\n\n────────────────────\n\n');
-                disclosure('查看正文差異', text, true);
+                disclosure('查看正文差異', text);
             }
         }
         if (notes.length || report) disclosure('來源紀錄與補充資料', [...notes,
@@ -627,7 +599,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             button.onclick = action;
             target.append(button);
         };
-        if (integration.entries.length || integration.pending.length) add('下載整合 Markdown', onDownload, true);
+        if (integration.entries.length || integration.useApi) add('下載整合 Markdown', onDownload, true);
         add(EXPORT_RENDERER_PROVIDER === 'chatgpt' ? '下載核對報告' : '下載比對報告', onReport);
         if (EXPORT_RENDERER_PROVIDER !== 'gemini') panel.append(actions);
         if (onApi || onDom) {
@@ -666,7 +638,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             return messages.reduce((sum, message) => sum + message[field].length, 0);
         };
         const lines = [site && `來源網站：${site}`, state('API', apiMessages), state('DOM', domMessages),
-            `正式正文：${integration.entries.length} 則`].filter(Boolean);
+            `匯出訊息：${integration.useApi ? apiMessages.length : integration.entries.length} 則`].filter(Boolean);
         if (integration.status) lines.push('核對結果：' + ({ ok: '核對通過', layout: '呈現差異', review: '待確認', incomplete: '不完整' })[integration.status]);
         lines.push(...(integration.incompleteReasons || []));
         if (integration.verification) {
@@ -1587,14 +1559,14 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const apiButton = makeButton('API 匯出', button => processApiExport(button));
         const normalButton = makeButton('正常匯出', button => processAndExport(button));
         btnTop.title = '載入並回到對話最頂端';
-        combinedButton.title = '以頁面為正文，核對 API，差異另列待確認';
+        combinedButton.title = '每則只存一份，優先使用頁面正文，核對報告可另存';
         apiButton.title = '讀取 grok.com API；X 版請用正常匯出';
         normalButton.title = '從頂端捲動掃描畫面，不使用 API';
         menu.append(btnTop, combinedButton, apiButton, normalButton);
 
         const fab = document.createElement('button');
         fab.innerText = '𝕏';
-        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.3';
+        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.4';
         fab.setAttribute('aria-label', fab.title);
         Object.assign(fab.style, {
             width: '56px',

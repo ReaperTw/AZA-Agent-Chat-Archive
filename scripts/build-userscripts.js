@@ -53,7 +53,7 @@ if (require.main === module) {
         if (args.some(arg => arg !== '--check')) throw new Error('Usage: node scripts/build-userscripts.js [--check]');
         const changed = buildUserscripts({ check: args.includes('--check') });
         if (args.includes('--check')) {
-            for (const test of ['check-gemini-api.js', 'check-export-delivery.js']) {
+            for (const test of ['check-gemini-api.js', 'check-export-delivery.js', 'check-page-first.js']) {
                 require('node:child_process').execFileSync(process.execPath,
                     [path.resolve(__dirname, '../tests', test)], { stdio: 'inherit' });
             }

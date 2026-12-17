@@ -2,7 +2,6 @@ const assert = require('node:assert/strict');
 for (const site of ['gemini', 'grok', 'claude', 'chatgpt']) {
     const { buildIntegratedMarkdown: merge } = require('../userscripts/gyc-' + site + '.user.js');
     const row = (text, id, role = 'assistant') => ({ text, role, sourceIds: id ? [id] : [] });
-    const page = r => r.content.split('## 待確認 API')[0];
     if (site !== 'chatgpt') {
         const turns = words => words.split(' ').map((t, i) => row(t, null, i % 2 ? 'assistant' : 'user'));
         const r = merge(turns('q1 A q2 B'), turns('q1 X q2 A'));
@@ -28,8 +27,11 @@ for (const site of ['gemini', 'grok', 'claude', 'chatgpt']) {
     }
     const conflict = merge([row('Visible text with missing tail', 'a')], [row('Visible text', 'a')]);
     assert.equal(conflict.status, 'review');
-    assert(!page(conflict).includes('missing tail'));
-    assert(conflict.content.includes('missing tail'));
+    assert(!conflict.content.includes('missing tail'));
+    assert(!conflict.content.includes('待確認'));
+    const large = merge([row('Page only' + 'alt'.repeat(100000), 'a')], [row('Page only', 'a')]);
+    assert(large.content.includes('Page only') && large.content.length < 1000);
+    assert.equal(large.pending.length, 1);
     const same = [row('same', 'a')];
     assert.equal(merge(same, same).status, 'ok');
     assert.equal(merge(same, same, { branchConfirmed: false }).status, 'incomplete');

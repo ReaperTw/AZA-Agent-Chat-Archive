@@ -147,16 +147,16 @@
         const key = provider === 'gemini' ? 'turns' : 'messages';
         const longer = [messages[0], { ...messages[1], text: 'Synthetic answer missing tail' }];
         fixture.showCombinedResults('Synthetic', { ...api, [key]: longer }, dom, {});
-        assert(doc.querySelector('.gyc-status.gyc-review[role="alert"]'), site + ': missing review state');
+        assert(doc.querySelector('.gyc-status.gyc-review:not([role="alert"])'), site + ': missing review state');
         doc.querySelector('[data-gyc-integrated] .gyc-primary').click();
         const [body, appendix] = (await downloads.at(-1).blob.text()).split('\n## 待確認 API');
         assert(body.includes('Synthetic answer') && !body.includes('missing tail'), site + ': API leaked into page');
-        assert(appendix?.includes('Synthetic answer missing tail'), site + ': missing API supplement');
+        assert(appendix === undefined, site + ': unexpected API appendix');
         fixture.showCombinedResults('Synthetic', api, null, { dom: 'Synthetic DOM failure' });
         const notice = doc.querySelector('.gyc-status.gyc-incomplete');
         assert(notice?.textContent.includes('未取得頁面內容') && !notice.textContent.includes('正式正文採用'), site + ': accurate API-only notice');
         assert(doc.querySelector('[data-gyc-integrated]').textContent.includes('Synthetic DOM failure'), site + ': diagnostics retained');
-        rows.push(`PASS ${site}: menu, version, API/DOM Blob equality, filenames, stop rows, conflict appendix`);
+        rows.push(`PASS ${site}: menu, version, API/DOM Blob equality, filenames, stop rows, single-copy export`);
         doc.querySelector('button[aria-label="關閉整合匯出結果"]').click();
     }
     document.getElementById('result').textContent = rows.join('\n');
