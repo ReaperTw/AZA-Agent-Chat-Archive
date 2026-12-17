@@ -52,6 +52,12 @@ if (require.main === module) {
         const args = process.argv.slice(2);
         if (args.some(arg => arg !== '--check')) throw new Error('Usage: node scripts/build-userscripts.js [--check]');
         const changed = buildUserscripts({ check: args.includes('--check') });
+        if (args.includes('--check')) {
+            for (const test of ['check-gemini-api.js', 'check-export-delivery.js']) {
+                require('node:child_process').execFileSync(process.execPath,
+                    [path.resolve(__dirname, '../tests', test)], { stdio: 'inherit' });
+            }
+        }
         console.log(args.includes('--check') ? 'Generated export renderers are up to date.' : `Updated ${changed.length} userscript(s).`);
     } catch (error) {
         console.error(error.message);

@@ -18,6 +18,13 @@ for (const text of [longText, domMessage.text, 'API：取得成功，1 則', 'DO
     '引用：API 1 項／DOM 0 項', '附件：API 1 項／DOM 0 項', 'Relative time advisory', 'Excluded proven preamble advisory']) {
     assert(report.includes(text), text.slice(0, 100));
 }
+const component = { apiIndex: 1, domIndex: 1, raw: '<FutureCard/>' };
+const componentReport = buildExportReport({ apiMessages: [apiMessage], domMessages: [domMessage],
+    integration: { ...integration, components: [component],
+        comparison: { match: false, differences: [{ ...integration.comparison.differences[0], kind: 'component' }] } } });
+assert(componentReport.includes('其餘正文相符，元件待確認'));
+assert(componentReport.includes('API #1 · 頁面 #1\n<FutureCard/>'));
+assert(!componentReport.includes(longText));
 const failed = buildExportReport({ apiMessages: null, domMessages: [{ role: 'user', text: 'Visible' }],
     integration: { entries: [{}], pending: [], compared: false }, errors: { api: 'Synthetic source failure' } });
 assert(failed.includes('API：取得失敗：Synthetic source failure'));

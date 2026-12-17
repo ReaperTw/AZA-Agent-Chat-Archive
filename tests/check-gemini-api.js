@@ -129,6 +129,28 @@ const tokens = { SNlM0e: 'token', cfb2h: 'build', FdrFJe: 'session' };
     assert(!equivalent('Before\`' + expansion + '\`After', 'BeforeAfter'));
     assert(!equivalent('~~~xml\n' + expansion + '\n~~~', ''));
     const card = '<EntityCard entity_id="9007199254740993123" entity_type="product" title="Sample 150ml"/>';
+    const widget = '<FutureCard label="A > B" id="42"/>';
+    const widgetPair = (text, page) => buildIntegratedMarkdown(
+        [{role:'assistant', text}], [{role:'assistant', text:page}]);
+    const widgetText = 'Intro\n\n' + widget + '\n[Next](https://example.test) **item**';
+    const isolated = widgetPair(widgetText, 'Intro\nNext item');
+    assert.equal(isolated.counts.conflicts, 0);
+    assert.equal(isolated.components.length, 1);
+    assert.equal(isolated.status, 'review');
+    assert.equal(isolated.pending[0].kind, 'component');
+    assert(isolated.content.includes(widget));
+    assert(!isolated.content.includes('https://example.test'), 'appendix should contain only the unknown component');
+    const changed = widgetPair(widgetText, 'Intro\nNext edit');
+    assert.equal(changed.counts.conflicts, 1);
+    assert.equal(changed.components.length, 1);
+    assert(changed.content.includes(widgetText));
+    const mixed = widgetPair('A\n' + widget + '\n**B**\n' + widget + '\nC', 'A\nB\nC');
+    assert.equal(mixed.components.length, 2);
+    assert.equal(mixed.counts.conflicts, 0);
+    assert.equal(widgetPair('~~~xml\n' + widget + '\n~~~', widget).status, 'layout');
+    assert.equal(widgetPair('Use `' + widget + '`', 'Use ' + widget).components.length, 0);
+    assert.equal(widgetPair('Prefix\n\n<FuturePanel>\n**Keep**\n</FuturePanel>\n**After**', 'Prefix\nKeep\nAfter').counts.conflicts, 0);
+    assert.equal(widgetPair('Prefix\n\n<FuturePanel>\n**Keep**\n</FuturePanel>\n**After**', 'Prefix\nAfter').counts.conflicts, 1);
     const shopping = '### Products\n\n' + card + '\n[Sample](http://googleusercontent.com/shopping_content/0_link) **A**\n\n' +
         card + '\nSample **B**';
     assert(equivalent(shopping, 'Products\nSample A\nSample B'), 'product cards must not swallow the next Markdown paragraph');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - Gemini
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.3
+// @version      1.5.4
 // @description  將 Gemini 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL    https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-gemini.user.js
 // @downloadURL  https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-gemini.user.js
@@ -70,6 +70,16 @@
     })();
 
     const mathBody = tex => '$' + tex.replace(/\\vert\{\}/g, '|').replace(/(\\\\)\[\d+(?:\.\d+)?(?:pt|px|em|ex|mm|cm)\]/g, '$1').replace(/\s+/g, ' ').trim() + '$';
+    // Keep unfamiliar component tags out of Markdown's multi-line HTML blocks.
+    // Never consume the contents of a paired tag: they may be visible prose.
+    const componentTag = /^ {0,3}<\/?([A-Z][\w-]+|[a-z][\w]*-[\w-]+)(?:[ \t]+[\w:-]+(?:[ \t]*=[ \t]*(?:"[^"\n]*"|'[^'\n]*'))?)*[ \t]*\/?>[ \t]*(?:\n|$)/;
+    function readComponentTag(source) {
+        const match = componentTag.exec(source);
+        if (!match) return;
+        const product = /^ {0,3}<EntityCard entity_id="\d+" entity_type="product" title="[^"\n]+"\/>[ \t]*\n(?=[^\s<])/.test(source);
+        return { type: 'gycComponent', raw: match[0], name: match[1], product };
+    }
+
     // Gemini renders math before Markdown and accepts bold next to CJK punctuation.
     markdown.use({ tokenizer: {
         del(source) {
@@ -77,13 +87,8 @@
             return match ? { type: 'del', raw: match[0], text: match[1], tokens: this.lexer.inlineTokens(match[1]) } : undefined;
         }
     }, extensions: [{
-        // Consume only the card line before the generic HTML block tokenizer
-        // can swallow the following product description, links and emphasis.
-        name: 'gycProductCard', level: 'block',
-        tokenizer(source) {
-            const match = /^ {0,3}<EntityCard entity_id="\d+" entity_type="product" title="[^"\n]+"\/>[ \t]*\n(?=[^\s<])/.exec(source);
-            if (match) return { type: 'gycProductCard', raw: match[0] };
-        }
+        name: 'gycComponent', level: 'block',
+        tokenizer: readComponentTag
     }, {
         // Inline disclosure payloads have no text node in the collapsed page.
         // Use an inline token so code, escaped examples and malformed tags survive.
@@ -181,11 +186,18 @@
             attachments.push({ type: 'image', alt: decode(match[1]), caption: decode(match[2]) });
             return true;
         };
+        const components = [];
+        const component = token => {
+            if (!token.product && !imageLine(token.raw)) components.push({ name: token.name, raw: token.raw.trim() });
+            return '';
+        };
         const inline = tokens => (tokens ?? []).map((token, i) => {
             if (token.type === 'html' &&
                 (!i || /\n[ \t]*$/.test(tokens[i - 1].raw)) &&
-                (i + 1 === tokens.length || /^[ \t]*\n/.test(tokens[i + 1].raw)) &&
-                imageLine(token.raw)) return '';
+                (i + 1 === tokens.length || /^[ \t]*\n/.test(tokens[i + 1].raw))) {
+                const tag = readComponentTag(token.raw);
+                if (tag) return component(tag);
+            }
             if (token.tokens) return inline(token.tokens);
             if (token.type === 'gycMath') return keepCode(token.text);
             if (token.type === 'br') return '\n';
@@ -203,7 +215,8 @@
         }).join('');
         const blocks = tokens => (tokens ?? []).map(token => {
             switch (token.type) {
-                case 'space': case 'def': case 'hr': case 'gycProductCard': return '';
+                case 'space': case 'def': case 'hr': return '';
+                case 'gycComponent': return component(token);
                 case 'list': return token.items.map(item => blocks(item.tokens).replace(/^ {1,3}(?=\S)/gm, '')).join('\n');
                 case 'blockquote': return blocks(token.tokens);
                 case 'table': return [token.header, ...token.rows].map(row => row.map(cell => inline(cell.tokens)).join('\t')).join('\n');
@@ -216,7 +229,7 @@
         for (const key of displayMathKeys) renderedBody = renderedBody.replaceAll(key, '\n' + key + '\n');
         const body = normalize(renderedBody)
             .replace(new RegExp(`${prefix}BODY_(\\d+)_END`, 'g'), (_, index) => codeBodies[Number(index)]);
-        return { body, citations, attachments };
+        return { body, citations, attachments, components };
     }
 
 // --- Pure parsers and fetch helpers (Node + browser, for tests via injected fetchImpl) ---
@@ -800,7 +813,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             }
             while (j < pairs.get(i)) pageOnly();
             const x = a.rows[i], y = d.rows[j];
-            const kind = sameBody(x, y) ? 'match' : 'text';
+            const kind = !sameBody(x, y) ? 'text' : x.prepared.components?.length ? 'component' : 'match';
             rows.push({ kind, api, apiIndex, dom: domMessages[j], domIndex: j + 1,
                 byId: Boolean(x.id && y.id), metadata: x.prepared });
             j++;
@@ -820,8 +833,10 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const differences = rows.filter(row => row.kind !== 'match');
         const entries = rows.filter(row => row.dom);
         const pending = differences.filter(row => row.api);
+        const components = pending.flatMap(row => (row.metadata?.components || []).map(item =>
+            ({ ...item, apiIndex: row.apiIndex, domIndex: row.domIndex })));
         const count = kind => rows.filter(row => row.kind === kind).length;
-        return { rows, entries, pending, compared: options.apiAvailable !== false && options.domAvailable !== false,
+        return { rows, entries, pending, components, compared: options.apiAvailable !== false && options.domAvailable !== false,
             comparison: { match: !differences.length, differences },
             alignment: entries.some(row => row.api && !row.byId) ? 'sequence' : 'id',
             counts: { matched: count('match'), conflicts: count('text'), apiOnly: count('api-only'), domOnly: count('dom-only') } };
@@ -860,7 +875,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const header = { ...options, incompleteReasons,
             time: formatTimeRange([apiMessages, domMessages].find(list => list.some(message => message?.time || message?.createdAt || message?.date)) || [], options.time) };
         let content = renderEntries(result.entries.map(entry => {
-            const sources = entry.apiMessages || (entry.kind === 'match' ? [{ ...entry.api,
+            const sources = entry.apiMessages || (['match', 'component'].includes(entry.kind) ? [{ ...entry.api,
                 citations: entry.metadata.citations ?? entry.api.citations,
                 attachments: entry.metadata.attachments ?? entry.api.attachments }] : []);
             return { message: entry.dom, sources: [...sources, entry.dom] };
@@ -868,13 +883,15 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (result.pending.length) {
             content += '\n## 待確認 API 內容（不屬於正式正文）\n\n';
             for (const item of result.pending) {
-                const text = String(item.api.visibleText ?? item.api.text ?? '');
+                const componentOnly = item.kind === 'component';
+                const text = componentOnly ? item.metadata.components.map(c => c.raw).join('\n')
+                    : String(item.api.visibleText ?? item.api.text ?? '');
                 let fenceLength = 3;
                 for (const match of text.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
                 const fence = '`'.repeat(fenceLength);
-                const target = item.domIndex ? ` · 頁面 #${item.domIndex}` : '';
+                const target = (item.domIndex ? ` · 頁面 #${item.domIndex}` : '') + (componentOnly ? ' · 未驗證元件' : '');
                 content += `### 待確認 API #${item.apiIndex}（${item.api.role}）${target}\n\n${fence}text\n${text}\n${fence}\n\n`;
-                const supplement = formatComMetadata(item.api, text);
+                const supplement = componentOnly ? [] : formatComMetadata(item.api, text);
                 if (supplement.length) content += supplement.join('\n') + '\n\n';
             }
         }
@@ -944,7 +961,8 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         }
         panel.append(stats);
         const unavailable = apiCount === null || domCount === null;
-        const differences = integration.compared ? integration.comparison.differences : [];
+        const differences = integration.compared ? integration.comparison.differences.filter(row => row.kind !== 'component') : [];
+        const components = integration.components || [];
         const level = integration.status || (unavailable ? 'incomplete' : differences.length ? 'review' : 'ok');
         const status = el('div', 'gyc-status gyc-' + level);
         if (['incomplete', 'review'].includes(level)) status.setAttribute('role', 'alert');
@@ -965,6 +983,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                     domOnly && '僅頁面 ' + domOnly + ' 筆'].filter(Boolean);
                 if (counts.length) summary.push(counts.join('，') + '。');
             }
+            if (components.length) summary.push(`未驗證元件標記 ${components.length} 個。`);
             if (integration.alignment === 'sequence') summary.push('部分訊息依角色與順序推定配對。');
             if (integration.incompleteReasons?.length) summary.push(integration.incompleteReasons.join('、') + '。');
             if (integration.pending.length && integration.entries.length) summary.push(`${integration.pending.length} 則 API 內容另存待確認附錄。`);
@@ -995,6 +1014,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                 ).join('\n\n────────────────────\n\n'));
             }
         } else if (EXPORT_RENDERER_PROVIDER === 'gemini') {
+            if (components.length) disclosure('查看未驗證元件', componentReport(components));
             if (differences.length) {
                 const details = disclosure('查看正文差異', '');
                 const preview = details.lastChild;
@@ -1067,6 +1087,10 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         (actions.querySelector('button') || closeButton).focus({ preventScroll: true });
     }
 
+    function componentReport(components) {
+        return components.map(item => `API #${item.apiIndex} · 頁面 #${item.domIndex}\n${item.raw}`).join('\n\n');
+    }
+
     function buildExportReport({ site = '', apiMessages = null, domMessages = null,
         integration, errors = {}, notes = [], details = [] }) {
         const state = (name, messages) => `${name}：${messages === null
@@ -1087,7 +1111,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         } else {
             if (integration.compared) lines.push(integration.alignment === 'sequence' ? '配對：部分依角色與順序推定' : '配對：僅使用唯一 ID 或未配對', '待確認 API：' + integration.pending.length + ' 則');
             lines.push(integration.compared
-                ? `正文核對：${integration.comparison.match ? '相符' : '有差異或未配對訊息'}`
+                ? `正文核對：${integration.comparison.match ? '相符' : integration.comparison.differences.every(d => d.kind === 'component') ? '其餘正文相符，元件待確認' : '有差異或未配對訊息'}`
                 : '正文核對：未完成（單一來源）');
         }
         for (const [field, label] of [['citations', '引用'], ['attachments', '附件'], ['process', '處理狀態']]) {
@@ -1096,7 +1120,8 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (integration.compared) {
             const side = (name, message, index) => message
                 ? `${name} #${index} (${message.role})\n${String(message.text ?? '')}` : `${name}：沒有此訊息`;
-            for (const [index, difference] of integration.comparison.differences.entries()) {
+            if (integration.components?.length) lines.push('未驗證元件\n' + componentReport(integration.components));
+            for (const [index, difference] of integration.comparison.differences.filter(d => d.kind !== 'component').entries()) {
                 lines.push(`差異 ${index + 1}（${difference.kind}）\n${side('API', difference.api, difference.apiIndex)}\n\n${side('DOM', difference.dom, difference.domIndex)}`);
             }
         }
@@ -1803,7 +1828,7 @@ if (typeof document !== 'undefined') {
 
             const fab = document.createElement('button');
             fab.textContent = '✦';
-            fab.title = 'AZA-Agent-Chat-Archive - Gemini 1.5.3';
+            fab.title = 'AZA-Agent-Chat-Archive - Gemini 1.5.4';
             fab.setAttribute('aria-label', fab.title);
             Object.assign(fab.style, {
                 width: '56px',

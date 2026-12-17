@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - Grok
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.2
+// @version      1.5.3
 // @description  將 Grok 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL   https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
 // @downloadURL https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
@@ -378,7 +378,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
             }
             while (j < pairs.get(i)) pageOnly();
             const x = a.rows[i], y = d.rows[j];
-            const kind = sameBody(x, y) ? 'match' : 'text';
+            const kind = !sameBody(x, y) ? 'text' : x.prepared.components?.length ? 'component' : 'match';
             rows.push({ kind, api, apiIndex, dom: domMessages[j], domIndex: j + 1,
                 byId: Boolean(x.id && y.id), metadata: x.prepared });
             j++;
@@ -398,8 +398,10 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const differences = rows.filter(row => row.kind !== 'match');
         const entries = rows.filter(row => row.dom);
         const pending = differences.filter(row => row.api);
+        const components = pending.flatMap(row => (row.metadata?.components || []).map(item =>
+            ({ ...item, apiIndex: row.apiIndex, domIndex: row.domIndex })));
         const count = kind => rows.filter(row => row.kind === kind).length;
-        return { rows, entries, pending, compared: options.apiAvailable !== false && options.domAvailable !== false,
+        return { rows, entries, pending, components, compared: options.apiAvailable !== false && options.domAvailable !== false,
             comparison: { match: !differences.length, differences },
             alignment: entries.some(row => row.api && !row.byId) ? 'sequence' : 'id',
             counts: { matched: count('match'), conflicts: count('text'), apiOnly: count('api-only'), domOnly: count('dom-only') } };
@@ -438,7 +440,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         const header = { ...options, incompleteReasons,
             time: formatTimeRange([apiMessages, domMessages].find(list => list.some(message => message?.time || message?.createdAt || message?.date)) || [], options.time) };
         let content = renderEntries(result.entries.map(entry => {
-            const sources = entry.apiMessages || (entry.kind === 'match' ? [{ ...entry.api,
+            const sources = entry.apiMessages || (['match', 'component'].includes(entry.kind) ? [{ ...entry.api,
                 citations: entry.metadata.citations ?? entry.api.citations,
                 attachments: entry.metadata.attachments ?? entry.api.attachments }] : []);
             return { message: entry.dom, sources: [...sources, entry.dom] };
@@ -446,13 +448,15 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (result.pending.length) {
             content += '\n## 待確認 API 內容（不屬於正式正文）\n\n';
             for (const item of result.pending) {
-                const text = String(item.api.visibleText ?? item.api.text ?? '');
+                const componentOnly = item.kind === 'component';
+                const text = componentOnly ? item.metadata.components.map(c => c.raw).join('\n')
+                    : String(item.api.visibleText ?? item.api.text ?? '');
                 let fenceLength = 3;
                 for (const match of text.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
                 const fence = '`'.repeat(fenceLength);
-                const target = item.domIndex ? ` · 頁面 #${item.domIndex}` : '';
+                const target = (item.domIndex ? ` · 頁面 #${item.domIndex}` : '') + (componentOnly ? ' · 未驗證元件' : '');
                 content += `### 待確認 API #${item.apiIndex}（${item.api.role}）${target}\n\n${fence}text\n${text}\n${fence}\n\n`;
-                const supplement = formatComMetadata(item.api, text);
+                const supplement = componentOnly ? [] : formatComMetadata(item.api, text);
                 if (supplement.length) content += supplement.join('\n') + '\n\n';
             }
         }
@@ -522,7 +526,8 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         }
         panel.append(stats);
         const unavailable = apiCount === null || domCount === null;
-        const differences = integration.compared ? integration.comparison.differences : [];
+        const differences = integration.compared ? integration.comparison.differences.filter(row => row.kind !== 'component') : [];
+        const components = integration.components || [];
         const level = integration.status || (unavailable ? 'incomplete' : differences.length ? 'review' : 'ok');
         const status = el('div', 'gyc-status gyc-' + level);
         if (['incomplete', 'review'].includes(level)) status.setAttribute('role', 'alert');
@@ -543,6 +548,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                     domOnly && '僅頁面 ' + domOnly + ' 筆'].filter(Boolean);
                 if (counts.length) summary.push(counts.join('，') + '。');
             }
+            if (components.length) summary.push(`未驗證元件標記 ${components.length} 個。`);
             if (integration.alignment === 'sequence') summary.push('部分訊息依角色與順序推定配對。');
             if (integration.incompleteReasons?.length) summary.push(integration.incompleteReasons.join('、') + '。');
             if (integration.pending.length && integration.entries.length) summary.push(`${integration.pending.length} 則 API 內容另存待確認附錄。`);
@@ -573,6 +579,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
                 ).join('\n\n────────────────────\n\n'));
             }
         } else if (EXPORT_RENDERER_PROVIDER === 'gemini') {
+            if (components.length) disclosure('查看未驗證元件', componentReport(components));
             if (differences.length) {
                 const details = disclosure('查看正文差異', '');
                 const preview = details.lastChild;
@@ -645,6 +652,10 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         (actions.querySelector('button') || closeButton).focus({ preventScroll: true });
     }
 
+    function componentReport(components) {
+        return components.map(item => `API #${item.apiIndex} · 頁面 #${item.domIndex}\n${item.raw}`).join('\n\n');
+    }
+
     function buildExportReport({ site = '', apiMessages = null, domMessages = null,
         integration, errors = {}, notes = [], details = [] }) {
         const state = (name, messages) => `${name}：${messages === null
@@ -665,7 +676,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         } else {
             if (integration.compared) lines.push(integration.alignment === 'sequence' ? '配對：部分依角色與順序推定' : '配對：僅使用唯一 ID 或未配對', '待確認 API：' + integration.pending.length + ' 則');
             lines.push(integration.compared
-                ? `正文核對：${integration.comparison.match ? '相符' : '有差異或未配對訊息'}`
+                ? `正文核對：${integration.comparison.match ? '相符' : integration.comparison.differences.every(d => d.kind === 'component') ? '其餘正文相符，元件待確認' : '有差異或未配對訊息'}`
                 : '正文核對：未完成（單一來源）');
         }
         for (const [field, label] of [['citations', '引用'], ['attachments', '附件'], ['process', '處理狀態']]) {
@@ -674,7 +685,8 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (integration.compared) {
             const side = (name, message, index) => message
                 ? `${name} #${index} (${message.role})\n${String(message.text ?? '')}` : `${name}：沒有此訊息`;
-            for (const [index, difference] of integration.comparison.differences.entries()) {
+            if (integration.components?.length) lines.push('未驗證元件\n' + componentReport(integration.components));
+            for (const [index, difference] of integration.comparison.differences.filter(d => d.kind !== 'component').entries()) {
                 lines.push(`差異 ${index + 1}（${difference.kind}）\n${side('API', difference.api, difference.apiIndex)}\n\n${side('DOM', difference.dom, difference.domIndex)}`);
             }
         }
@@ -1582,7 +1594,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
 
         const fab = document.createElement('button');
         fab.innerText = '𝕏';
-        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.2';
+        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.3';
         fab.setAttribute('aria-label', fab.title);
         Object.assign(fab.style, {
             width: '56px',
