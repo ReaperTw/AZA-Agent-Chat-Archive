@@ -453,7 +453,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (integration.useApi) summary.push('已改用 API 內容。');
         else if (unavailable && integration.entries.length) summary.push('可下載頁面正文。');
         else if (level === 'review') summary.push('每則訊息只保留一份，差異詳見報告。');
-        if (level === 'incomplete' && !result.useApi && !unavailable && integration.incompleteReasons?.length) {
+        if (level === 'incomplete' && !integration.useApi && !unavailable && integration.incompleteReasons?.length) {
             summary.push(integration.incompleteReasons.join('、') + '。');
         }
         if (summary.length) status.append(el('span', '', summary.join('')));

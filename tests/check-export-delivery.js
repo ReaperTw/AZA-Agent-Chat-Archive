@@ -29,4 +29,52 @@ const failed = buildExportReport({ apiMessages: null, domMessages: [{ role: 'use
     integration: { entries: [{}], pending: [], compared: false }, errors: { api: 'Synthetic source failure' } });
 assert(failed.includes('API：取得失敗：Synthetic source failure'));
 assert(failed.includes('引用：API 未知 項／DOM 未知 項'));
+
+// Exercise the installed Gemini script from scan results through the download click.
+const script = fs.readFileSync(path.join(root, 'userscripts/gyc-gemini.user.js'), 'utf8');
+const downloads = [];
+function element(tag) {
+    return {
+        tag, dataset: {}, children: [],
+        append(...nodes) { this.children.push(...nodes); },
+        appendChild(node) { this.append(node); },
+        querySelector(tag) { return this.children.find(node => node.tag === tag); },
+        get lastChild() { return this.children.at(-1); },
+        setAttribute() {}, addEventListener() {}, focus() {}, remove() {},
+        click() { if (tag === 'a') downloads.push(this); else this.onclick(); },
+        findPrimary() {
+            if (this.className === 'gyc-primary') return this;
+            for (const node of this.children) {
+                const button = node.findPrimary();
+                if (button) return button;
+            }
+        }
+    };
+}
+const document = { createElement: element, getElementById: () => null, body: element('body') };
+const context = { document, URL: { createObjectURL: blob => blob, revokeObjectURL() {} }, Blob, setTimeout: fn => fn() };
+vm.runInNewContext(script.replace(/const observer = new MutationObserver\([^\n]+\);/,
+    'globalThis.show = showCombinedResults; return;'), context);
+const source = text => ({ turns: [{ type: 'ai', text }] });
+async function checkGeminiDownload() {
+    const api = source('API answer'), dom = source('Page answer');
+    for (const [a, d, expected] of [
+        [{ ...api, exhausted: false }, dom, 'Page answer'],
+        [api, null, 'API answer'], [null, dom, 'Page answer'], [api, dom, 'Page answer'], [dom, dom, 'Page answer']
+    ]) {
+        const before = downloads.length;
+        context.show('Synthetic', a, d, {});
+        document.body.lastChild.findPrimary().click();
+        assert.equal(downloads.length, before + 1);
+        const file = downloads.at(-1);
+        assert.match(file.download, /^GEM_Synthetic_.*\.md$/);
+        const content = await file.href.text();
+        assert(content.includes(expected) && !content.includes('## 待確認 API'));
+        if (d) assert(!content.includes('API answer'));
+    }
+    context.show('Synthetic', null, null, {});
+    assert(!document.body.lastChild.findPrimary());
+    console.log('ok Gemini dialog and Markdown downloads including incomplete scans');
+}
+checkGeminiDownload().catch(error => { console.error(error); process.exitCode = 1; });
 console.log('ok debug delivery: full differences, source status, metadata counts and advisories; runtime tooltips covered by browser fixture');

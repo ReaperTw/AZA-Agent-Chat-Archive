@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GYC - Grok
 // @namespace    https://github.com/ReaperTw/AZA-Agent-Chat-Archive
-// @version      1.5.4
+// @version      1.5.5
 // @description  將 Grok 目前對話匯出為 Markdown，支援綜合、API 與頁面匯出。
 // @updateURL   https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
 // @downloadURL https://raw.githubusercontent.com/ReaperTw/AZA-Agent-Chat-Archive/main/userscripts/gyc-grok.user.js
@@ -527,7 +527,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
         if (integration.useApi) summary.push('已改用 API 內容。');
         else if (unavailable && integration.entries.length) summary.push('可下載頁面正文。');
         else if (level === 'review') summary.push('每則訊息只保留一份，差異詳見報告。');
-        if (level === 'incomplete' && !result.useApi && !unavailable && integration.incompleteReasons?.length) {
+        if (level === 'incomplete' && !integration.useApi && !unavailable && integration.incompleteReasons?.length) {
             summary.push(integration.incompleteReasons.join('、') + '。');
         }
         if (summary.length) status.append(el('span', '', summary.join('')));
@@ -1566,7 +1566,7 @@ ${id} > button[aria-expanded=true]::before {content:"×";font:300 28px/1 system-
 
         const fab = document.createElement('button');
         fab.innerText = '𝕏';
-        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.4';
+        fab.title = 'AZA-Agent-Chat-Archive - Grok 1.5.5';
         fab.setAttribute('aria-label', fab.title);
         Object.assign(fab.style, {
             width: '56px',
